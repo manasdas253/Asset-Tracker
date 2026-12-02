@@ -1,0 +1,111 @@
+import * as XLSX from "xlsx";
+import { describe, expect, it } from "vitest";
+import { BULK_BATCH_SIZE, excelSerialToIso, findFileDuplicates, importInBatches, normalizeSheetDate, readBulkSheet, validateInBatches, type BulkRow } from "./bulkUpload";
+
+// Reproduce the timezone of the users who hit the off-by-one-day bug.
+process.env.TZ = "Asia/Kolkata";
+
+const csvFile = (text: string) => new TextEncoder().encode(text).buffer as ArrayBuffer;
+function xlsxFile(rows: unknown[][]) {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows as any[][]), "Asset Master");
+  return XLSX.write(book, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+}
+
+describe("bulk upload sheet reading", () => {
+  it("keeps CSV IDs and serials exactly as typed, including leading zeros", () => {
+    const rows = readBulkSheet(csvFile("Asset name,Asset ID,Serial number,Purchase cost (INR ₹)\nOffice chair,000123,0045001,\"1,20,000\"\n"), "assets.csv");
+    expect(rows).toEqual([{ name: "Office chair", assetId: "000123", serialNumber: "0045001", purchaseCost: "1,20,000" }]);
+  });
+
+  it("reads UTF-8 CSV headers with or without a byte-order mark", () => {
+    for (const prefix of ["", "\uFEFF"]) {
+      const [row] = readBulkSheet(csvFile(`${prefix}Asset name,Asset ID,Purchase cost (INR ₹)\nDesk,D-1,5000\n`), "assets.csv");
+      expect(row).toEqual({ name: "Desk", assetId: "D-1", purchaseCost: "5000" });
+    }
+  });
+
+  it("does not invent a category or asset type for blank cells", () => {
+    const [row] = readBulkSheet(csvFile("Asset name,Asset ID,Category,Asset type\nOffice chair,CH-1,,\n"), "assets.csv");
+    expect(row.categoryName).toBeUndefined();
+    expect(row.assetType).toBeUndefined();
+  });
+
+  it("reads Excel date cells without shifting the day in India time", () => {
+    const serial = 45366; // 15 Mar 2024 in Excel's date system
+    const sheet = XLSX.utils.aoa_to_sheet([["Asset name", "Asset ID", "Purchase date", "Warranty expiry"], ["Printer", "PR-1", serial, serial + 365 * 3]]);
+    sheet.C2.z = "dd-mm-yyyy"; sheet.D2.z = "dd-mm-yyyy";
+    const book = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book, sheet, "Asset Master");
+    const [row] = readBulkSheet(XLSX.write(book, { type: "array", bookType: "xlsx" }), "assets.xlsx");
+    expect(row).toMatchObject({ purchaseDate: "2024-03-15", warrantyExpiryDate: "2027-03-15" });
+  });
+
+  it("reads typed dates as YYYY-MM-DD or day-first DD/MM/YYYY and leaves impossible dates for the server to reject", () => {
+    const rows = readBulkSheet(csvFile("Asset name,Asset ID,Purchase date,Warranty expiry\nA,A-1,03/04/2024,2027-03-15\nB,B-1,15-03-2024,31/02/2024\n"), "assets.csv");
+    expect(rows[0]).toMatchObject({ purchaseDate: "2024-04-03", warrantyExpiryDate: "2027-03-15" });
+    expect(rows[1]).toMatchObject({ purchaseDate: "2024-03-15", warrantyExpiryDate: "31/02/2024" });
+    expect(normalizeSheetDate("next week")).toBe("next week");
+  });
+
+  it("converts Excel day numbers without the browser timezone or XLSX.SSF", () => {
+    expect(excelSerialToIso(45366)).toBe("2024-03-15");
+    expect(excelSerialToIso(45366.75)).toBe("2024-03-15");
+    expect(excelSerialToIso(1)).toBe("1900-01-01");
+    expect(excelSerialToIso(61)).toBe("1900-03-01");
+    expect(excelSerialToIso(45366 - 1462, true)).toBe("2024-03-15");
+    expect(excelSerialToIso(0)).toBeUndefined();
+  });
+
+  it("keeps Excel IDs stored as text or with a zero-padded format, and long numbers without scientific notation", () => {
+    const sheet = XLSX.utils.aoa_to_sheet([["Asset name", "Asset ID", "Sub Asset ID", "Serial number"], ["Router", { t: "s", v: "000777" }, 42, 123456789012345]]);
+    sheet.C2.z = "000000";
+    const book = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book, sheet, "Asset Master");
+    const [row] = readBulkSheet(XLSX.write(book, { type: "array", bookType: "xlsx" }), "assets.xlsx");
+    expect(row).toMatchObject({ assetId: "000777", subAssetId: "000042", serialNumber: "123456789012345" });
+  });
+
+  it("keeps a row whose cells are all in unknown columns so validation reports it", () => {
+    const rows = readBulkSheet(xlsxFile([["Asset name", "Asset ID", "Extra"], ["", "", "something"]]), "assets.xlsx");
+    expect(rows).toEqual([{}]);
+  });
+});
+
+describe("bulk upload batching", () => {
+  const rows: BulkRow[] = Array.from({ length: BULK_BATCH_SIZE + 25 }, (_, index) => ({ name: `Asset ${index}`, assetId: `ID-${index}` }));
+
+  it("validates large files in server-sized batches with spreadsheet row numbers", async () => {
+    const sizes: number[] = [];
+    const checks = await validateInBatches(rows, async batch => { sizes.push(batch.length); return batch.map((_, index) => ({ rowNumber: index + 2, valid: true, errors: [] })); });
+    expect(sizes).toEqual([BULK_BATCH_SIZE, 25]);
+    expect(checks).toHaveLength(rows.length);
+    expect(checks[BULK_BATCH_SIZE]).toMatchObject({ rowNumber: BULK_BATCH_SIZE + 2, valid: true });
+  });
+
+  it("flags duplicate IDs and serials that sit in different batches", async () => {
+    const withDuplicate = rows.map((row, index) => index === BULK_BATCH_SIZE + 3 ? { ...row, assetId: "id-0", serialNumber: "S-1" } : index === 1 ? { ...row, serialNumber: "s-1" } : row);
+    const checks = await validateInBatches(withDuplicate, async batch => batch.map(() => ({ rowNumber: 0, valid: true, errors: [] })));
+    expect(checks[BULK_BATCH_SIZE + 3]).toEqual({ rowNumber: BULK_BATCH_SIZE + 5, valid: false, errors: ["Asset ID is duplicated.", "Serial number is duplicated."] });
+    expect(checks[0].valid).toBe(true);
+    expect([...findFileDuplicates(withDuplicate).keys()]).toEqual([BULK_BATCH_SIZE + 3]);
+  });
+
+  it("does not repeat a duplicate message the server already gave", async () => {
+    const pair = [{ name: "A", assetId: "X" }, { name: "B", assetId: "x" }];
+    const checks = await validateInBatches(pair, async () => [{ rowNumber: 2, valid: true, errors: [] }, { rowNumber: 3, valid: false, errors: ["Asset ID is duplicated."] }]);
+    expect(checks[1].errors).toEqual(["Asset ID is duplicated."]);
+  });
+
+  it("imports in batches and reports unsent rows if a batch request fails", async () => {
+    const items = rows.map((row, index) => ({ row, rowNumber: index + 2 }));
+    let calls = 0;
+    const ok = await importInBatches(items, async batch => { calls += 1; return { successfulRows: batch.length, failures: [] }; });
+    expect(ok).toEqual({ successfulRows: rows.length, failures: [], stoppedEarly: false });
+    expect(calls).toBe(2);
+
+    const stopped = await importInBatches(items, async batch => { if (batch[0].rowNumber > 2) throw new Error("Network error."); return { successfulRows: batch.length - 1, failures: [{ rowNumber: 5, message: "Asset ID already exists." }] }; });
+    expect(stopped.stoppedEarly).toBe(true);
+    expect(stopped.successfulRows).toBe(BULK_BATCH_SIZE - 1);
+    expect(stopped.failures).toHaveLength(1 + 25);
+    expect(stopped.failures[1].message).toContain("Not imported: Network error.");
+  });
+});
