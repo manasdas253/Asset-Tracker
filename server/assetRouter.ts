@@ -36,13 +36,13 @@ import {
   getCurrentMovementReport,
   listAssets,
   exportAssets,
-  parseAssetDates,
   safeNumber,
 } from "./assetDb";
 import { getDb } from "./db";
 import { authorizedAssetById, authorizedAssetByToken } from "./assetAuthorization";
 import { physicalVerificationRouter } from "./physicalVerification";
 import { verificationDate, photoSchema } from "../shared/physicalVerification";
+import { CLEARABLE_TEXT_FIELDS, assertAssetValues, assetValueErrors, costForDb, dateForDb, parseCostInput } from "./assetValues";
 
 const statuses = ["available", "assigned", "checked_out", "under_maintenance", "lost", "damaged", "retired", "disposed"] as const;
 const conditions = ["new", "good", "fair", "damaged", "critical"] as const;
@@ -122,16 +122,16 @@ async function findAssetOrThrow(id: number) {
 async function createAssetRecord(input: z.infer<typeof assetInput>, req: Parameters<typeof getPublicBaseUrl>[0], source = "Workspace operator") {
   const db = await getDb();
   if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." });
+  assertAssetValues(input);
   const assetId = input.assetId.trim();
   const [existing] = await db.select({ id: assets.id }).from(assets).where(eq(assets.assetId, assetId)).limit(1);
   if (existing) throw new TRPCError({ code: "CONFLICT", message: `Asset ID "${assetId}" already exists.` });
-  const dates = parseAssetDates(input);
-  const cost = safeNumber(input.purchaseCost);
+  const dates = { purchaseDate: dateForDb(input.purchaseDate) ?? undefined, warrantyStartDate: dateForDb(input.warrantyStartDate) ?? undefined, warrantyExpiryDate: dateForDb(input.warrantyExpiryDate) ?? undefined };
   const now = new Date();
   const values = {
     assetId, subAssetId: asOptional(input.subAssetId), name: input.name, categoryName: asOptional(input.categoryName), subcategory: asOptional(input.subcategory), assetType: asOptional(input.assetType),
     description: asOptional(input.description), serialNumber: asOptional(input.serialNumber), manufacturer: asOptional(input.manufacturer), brand: asOptional(input.brand), model: asOptional(input.model),
-    modelNumber: asOptional(input.modelNumber), sku: asOptional(input.sku), barcodeNumber: asOptional(input.barcodeNumber), purchaseDate: dates.purchaseDate, purchaseCost: cost?.toFixed(2),
+    modelNumber: asOptional(input.modelNumber), sku: asOptional(input.sku), barcodeNumber: asOptional(input.barcodeNumber), purchaseDate: dates.purchaseDate, purchaseCost: costForDb(input.purchaseCost) ?? undefined,
     currency: input.currency ?? "USD", vendor: asOptional(input.vendor), invoiceNumber: asOptional(input.invoiceNumber), purchaseOrderNumber: asOptional(input.purchaseOrderNumber),
     warrantyProvider: asOptional(input.warrantyProvider), warrantyStartDate: dates.warrantyStartDate, warrantyExpiryDate: dates.warrantyExpiryDate, warrantyTerms: asOptional(input.warrantyTerms),
     departmentName: asOptional(input.departmentName), locationName: asOptional(input.locationName), building: asOptional(input.building), floor: asOptional(input.floor), storageLocation: asOptional(input.storageLocation),
@@ -212,11 +212,7 @@ export const assetRouter = router({
       const errors: string[] = [];
       if (!parsed.success) errors.push(...parsed.error.issues.map(issue => `${String(issue.path[0] ?? "Row")}: ${issue.message}`));
       if (parsed.success) {
-        const costValue = parsed.data.purchaseCost;
-        if (costValue !== undefined && (safeNumber(costValue) === undefined || safeNumber(costValue)! < 0)) errors.push("Purchase cost must be a non-negative number.");
-        for (const [field, label] of [[parsed.data.purchaseDate, "Purchase date"], [parsed.data.warrantyExpiryDate, "Warranty expiry"]] as const) {
-          if (field && (!/^\d{4}-\d{2}-\d{2}$/.test(field) || Number.isNaN(Date.parse(`${field}T00:00:00`)))) errors.push(`${label} must use a valid YYYY-MM-DD date.`);
-        }
+        errors.push(...assetValueErrors(parsed.data));
         const id = parsed.data.assetId?.trim().toLowerCase();
         const serial = parsed.data.serialNumber?.trim().toLowerCase();
         if (id && (knownIds.has(id) || seenIds.has(id))) errors.push("Asset ID is duplicated.");
@@ -245,17 +241,23 @@ export const assetRouter = router({
     const db = await getDb();
     if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." });
     const detail = await findAssetOrThrow(input.id);
-    const dates = parseAssetDates(input.changes);
+    assertAssetValues(input.changes);
     const patch: Record<string, unknown> = {};
     const allowed = ["name", "categoryName", "subcategory", "assetType", "description", "serialNumber", "manufacturer", "brand", "model", "modelNumber", "sku", "barcodeNumber", "currency", "vendor", "invoiceNumber", "purchaseOrderNumber", "warrantyProvider", "warrantyTerms", "departmentName", "locationName", "building", "floor", "storageLocation", "condition", "status", "notes", "imageUrl"] as const;
     allowed.forEach(key => {
-      if (input.changes[key] !== undefined) patch[key] = typeof input.changes[key] === "string" ? asOptional(input.changes[key]) : input.changes[key];
+      const value = input.changes[key];
+      if (value === undefined) return;
+      if (typeof value !== "string") { patch[key] = value; return; }
+      const text = value.trim();
+      // An emptied field is cleared; required columns keep their value.
+      if (text) patch[key] = text;
+      else if (CLEARABLE_TEXT_FIELDS.has(key)) patch[key] = null;
     });
     if (input.changes.subAssetId !== undefined) patch.subAssetId = asOptional(input.changes.subAssetId) ?? null;
-    if (input.changes.purchaseCost !== undefined) patch.purchaseCost = safeNumber(input.changes.purchaseCost)?.toFixed(2);
-    if (input.changes.purchaseDate !== undefined) patch.purchaseDate = dates.purchaseDate;
-    if (input.changes.warrantyStartDate !== undefined) patch.warrantyStartDate = dates.warrantyStartDate;
-    if (input.changes.warrantyExpiryDate !== undefined) patch.warrantyExpiryDate = dates.warrantyExpiryDate;
+    if (input.changes.purchaseCost !== undefined) patch.purchaseCost = costForDb(input.changes.purchaseCost);
+    if (input.changes.purchaseDate !== undefined) patch.purchaseDate = dateForDb(input.changes.purchaseDate);
+    if (input.changes.warrantyStartDate !== undefined) patch.warrantyStartDate = dateForDb(input.changes.warrantyStartDate);
+    if (input.changes.warrantyExpiryDate !== undefined) patch.warrantyExpiryDate = dateForDb(input.changes.warrantyExpiryDate);
     patch.lastActivityAt = new Date();
     await db.update(assets).set(patch).where(eq(assets.id, input.id));
     await db.insert(assetEvents).values({ assetId: input.id, eventType: "updated", title: "Asset details updated", description: `${detail.asset.assetId} was updated.`, actorName: "Workspace operator" });
@@ -394,8 +396,9 @@ export const assetRouter = router({
       if (!assetId) { errors.push({ rowNumber, fieldName: "Asset ID", message: "Asset ID is required.", rawData: JSON.stringify(row) }); continue; }
       if (assetId.length > 80) { errors.push({ rowNumber, fieldName: "Asset ID", message: "Asset ID must be at most 80 characters.", rawData: JSON.stringify(row) }); continue; }
       if (serial && (existingSerials.has(serial) || seenSerials.has(serial))) { errors.push({ rowNumber, fieldName: "Serial Number", message: "Serial number is duplicated.", rawData: JSON.stringify(row) }); continue; }
-      const cost = safeNumber(get(indexMap.cost));
-      if (get(indexMap.cost) && cost === undefined) { errors.push({ rowNumber, fieldName: "Purchase Cost (INR ₹)", message: "Purchase Cost (INR ₹) must be a number.", rawData: JSON.stringify(row) }); continue; }
+      const parsedCost = parseCostInput(get(indexMap.cost));
+      const cost = parsedCost === "invalid" ? undefined : parsedCost;
+      if (parsedCost === "invalid") { errors.push({ rowNumber, fieldName: "Purchase Cost (INR ₹)", message: "Purchase Cost (INR ₹) must be a number.", rawData: JSON.stringify(row) }); continue; }
       try {
         const now = new Date();
         const result = await db.insert(assets).values({ assetId, subAssetId, name, categoryName: get(indexMap.category), brand: get(indexMap.brand), model: get(indexMap.model), serialNumber: serial, departmentName: get(indexMap.department), locationName: get(indexMap.location), purchaseCost: cost?.toFixed(2), currency: "USD", condition: "good", status: "available", isDemo: 0, lastActivityAt: now });
