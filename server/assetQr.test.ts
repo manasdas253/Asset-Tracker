@@ -94,6 +94,35 @@ describe("persistent QR registration and lookup", () => {
     await expect(caller.create({ name: "Invalid laptop", subAssetId: "A".repeat(81) })).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
+  it("clears emptied fields on edit and rejects unreadable costs or dates instead of dropping them", async () => {
+    const caller = assetRouter.createCaller(context());
+    const created = await caller.create({ assetId: "EDIT-1", name: "Laptop", vendor: "Old Vendor", serialNumber: "SER-1", notes: "old note", categoryName: "Computers", purchaseCost: "1,20,000", purchaseDate: "2024-03-15" });
+    const asset = () => state.rows.assets.find(row => row.id === created.id)!;
+    expect(asset()).toMatchObject({ purchaseCost: "120000.00" });
+    expect(asset().purchaseDate.toISOString().slice(0, 10)).toBe("2024-03-15");
+
+    await caller.update({ id: created.id, changes: { vendor: "", serialNumber: "  ", notes: "", categoryName: "", purchaseCost: "", purchaseDate: "" } });
+    expect(asset()).toMatchObject({ vendor: null, serialNumber: null, notes: null, categoryName: null, purchaseCost: null, purchaseDate: null, name: "Laptop" });
+
+    await caller.update({ id: created.id, changes: { purchaseCost: "₹ 1,20,000.50" } });
+    expect(asset().purchaseCost).toBe("120000.50");
+    await expect(caller.update({ id: created.id, changes: { purchaseCost: "twelve thousand" } })).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringContaining("Purchase cost") });
+    await expect(caller.update({ id: created.id, changes: { purchaseCost: "-5" } })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.update({ id: created.id, changes: { purchaseDate: "31/02/2024" } })).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringContaining("Purchase date") });
+    expect(asset().purchaseCost).toBe("120000.50");
+
+    // Required columns are never blanked by an empty edit.
+    await caller.update({ id: created.id, changes: { currency: "" } });
+    expect(asset().currency).toBe("USD");
+    await expect(caller.update({ id: created.id, changes: { name: "" } })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    await expect(caller.create({ assetId: "EDIT-2", name: "Bad cost", purchaseCost: "abc" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.rows.assets.some(row => row.assetId === "EDIT-2")).toBe(false);
+    const checks = await caller.bulkValidate({ rows: [{ assetId: "EDIT-3", name: "Ok", purchaseCost: "1,20,000" }, { assetId: "EDIT-4", name: "Bad", purchaseCost: "1.2.3", purchaseDate: "2024-13-01" }] });
+    expect(checks[0]).toMatchObject({ valid: true });
+    expect(checks[1].errors.join(" ")).toMatch(/Purchase cost.*Purchase date/);
+  });
+
   it("requires a user-entered Asset ID everywhere and never generates one", async () => {
     const caller = assetRouter.createCaller(context());
     await expect(caller.create({ name: "No ID laptop" } as any)).rejects.toMatchObject({ code: "BAD_REQUEST" });
