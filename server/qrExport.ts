@@ -2,6 +2,7 @@ import { and, asc, count, eq, gt, like, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { assets, qrCodes } from "../drizzle/schema";
 import { getDb } from "./db";
+import { statusFilterSql } from "./assetDb";
 
 /**
  * Bulk QR export. Returns QR codes page by page (keyset pagination on the
@@ -43,7 +44,8 @@ export function qrExportFilters(input: Pick<QrExportInput, "search" | "status" |
     const match = or(like(assets.assetId, term), like(assets.subAssetId, term), like(assets.name, term), like(assets.serialNumber, term), like(assets.brand, term), like(assets.model, term));
     if (match) filters.push(match);
   }
-  if (input.status && input.status !== "all") filters.push(eq(assets.status, input.status as typeof assets.status.enumValues[number]));
+  const statusCondition = statusFilterSql(input.status);
+  if (statusCondition) filters.push(statusCondition);
   if (input.category && input.category !== "all") filters.push(eq(assets.categoryName, input.category));
   if (input.department && input.department !== "all") filters.push(eq(assets.departmentName, input.department));
   if (input.location && input.location !== "all") filters.push(eq(assets.locationName, input.location));

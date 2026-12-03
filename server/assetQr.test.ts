@@ -94,6 +94,28 @@ describe("persistent QR registration and lookup", () => {
     await expect(caller.create({ name: "Invalid laptop", subAssetId: "A".repeat(81) })).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
+  it("records the condition after repair when maintenance ends, and bulk update can set condition", async () => {
+    const caller = assetRouter.createCaller(context());
+    const fixed = await caller.create({ assetId: "MNT-1", name: "Repaired laptop", condition: "damaged" });
+    await caller.setLifecycle({ id: fixed.id, action: "maintenance_start" });
+    await caller.setLifecycle({ id: fixed.id, action: "maintenance_end" });
+    const row = (id: number) => state.rows.assets.find(item => item.id === id)!;
+    expect(row(fixed.id)).toMatchObject({ status: "available", condition: "good" });
+
+    const broken = await caller.create({ assetId: "MNT-2", name: "Still broken", condition: "damaged" });
+    await caller.setLifecycle({ id: broken.id, action: "maintenance_start" });
+    await caller.setLifecycle({ id: broken.id, action: "maintenance_end", condition: "critical" });
+    expect(row(broken.id)).toMatchObject({ status: "damaged", condition: "critical" });
+
+    await caller.setLifecycle({ id: broken.id, action: "retire" });
+    expect(row(broken.id)).toMatchObject({ status: "retired", condition: "critical" });
+
+    await caller.bulkUpdate({ ids: [fixed.id], status: "available", condition: "fair", confirm: true });
+    expect(row(fixed.id)).toMatchObject({ status: "available", condition: "fair" });
+    await caller.bulkUpdate({ ids: [fixed.id], locationName: "Noida", confirm: true });
+    expect(row(fixed.id)).toMatchObject({ status: "available", condition: "fair", locationName: "Noida" });
+  });
+
   it("clears emptied fields on edit and rejects unreadable costs or dates instead of dropping them", async () => {
     const caller = assetRouter.createCaller(context());
     const created = await caller.create({ assetId: "EDIT-1", name: "Laptop", vendor: "Old Vendor", serialNumber: "SER-1", notes: "old note", categoryName: "Computers", purchaseCost: "1,20,000", purchaseDate: "2024-03-15" });

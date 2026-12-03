@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, like, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import { countStatusGroups, parseStatusFilter } from "../shared/assetStatusGroups";
 import { getDb } from "./db";
 import {
   appSettings,
@@ -62,21 +63,27 @@ export async function getDashboardData() {
     const expiry = row.warrantyExpiryDate?.getTime();
     return expiry && expiry >= now && expiry <= soon;
   }).length;
-  const underMaintenance = rows.filter(row => row.status === "under_maintenance").length;
-  const checkedOut = rows.filter(row => row.status === "checked_out").length;
-  const assigned = rows.filter(row => row.status === "assigned").length;
-  const utilization = rows.length ? Math.round(((checkedOut + assigned) / rows.length) * 100) : 0;
+  // Status groups: each asset is counted once, so the groups add up to the total.
+  const groups = countStatusGroups(rows);
+  const underMaintenance = groups.byStatus.under_maintenance;
+  const checkedOut = groups.byStatus.checked_out;
+  const assigned = groups.byStatus.assigned;
+  const utilization = rows.length ? Math.round((groups.in_use / rows.length) * 100) : 0;
 
   return {
     kpis: {
       total: rows.length,
-      available: rows.filter(row => row.status === "available").length,
+      available: groups.available,
+      inUse: groups.in_use,
+      needsAttention: groups.needs_attention,
       assigned,
       checkedOut,
       underMaintenance,
-      damaged: rows.filter(row => row.status === "damaged" || row.condition === "damaged" || row.condition === "critical").length,
-      lost: rows.filter(row => row.status === "lost").length,
-      retired: rows.filter(row => row.status === "retired" || row.status === "disposed").length,
+      // Status only. Condition is reported separately as conditionReview.
+      damaged: groups.byStatus.damaged,
+      lost: groups.byStatus.lost,
+      retired: groups.retired,
+      conditionReview: groups.conditionReview,
       totalCost,
       utilization,
       dueWarranty,
@@ -93,8 +100,22 @@ export async function getDashboardData() {
   };
 }
 
+/**
+ * SQL for a status filter: a single status, a dashboard group ("group:in_use"),
+ * or the condition review list. Shared by the asset list, CSV export, QR export
+ * and movement report so a dashboard tile, its list and its exports agree.
+ */
+export function statusFilterSql(value: string | undefined): SQL | undefined {
+  const filter = parseStatusFilter(value);
+  if (filter.kind === "all") return undefined;
+  if (!filter.statuses.length) return sql`1 = 0`;
+  const statusIn = inArray(assets.status, filter.statuses);
+  if (filter.kind === "conditionReview") return and(statusIn, inArray(assets.condition, filter.conditions as typeof assets.condition.enumValues[number][]));
+  return statusIn;
+}
+
 function emptyKpis() {
-  return { total: 0, available: 0, assigned: 0, checkedOut: 0, underMaintenance: 0, damaged: 0, lost: 0, retired: 0, totalCost: 0, utilization: 0, dueWarranty: 0, maintenanceDue: 0 };
+  return { total: 0, available: 0, inUse: 0, needsAttention: 0, assigned: 0, checkedOut: 0, underMaintenance: 0, damaged: 0, lost: 0, retired: 0, conditionReview: 0, totalCost: 0, utilization: 0, dueWarranty: 0, maintenanceDue: 0 };
 }
 
 function groupBy<T>(rows: T[], getKey: (row: T) => string, labels?: Record<string, string>) {
@@ -114,7 +135,8 @@ export async function listAssets(input: { search?: string; status?: string; cate
     const term = `%${input.search}%`;
     filters.push(or(like(assets.assetId, term), like(assets.subAssetId, term), like(assets.name, term), like(assets.serialNumber, term), like(assets.brand, term), like(assets.model, term)));
   }
-  if (input.status && input.status !== "all") filters.push(eq(assets.status, input.status as typeof assets.status.enumValues[number]));
+  const statusCondition = statusFilterSql(input.status);
+  if (statusCondition) filters.push(statusCondition);
   if (input.category && input.category !== "all") filters.push(eq(assets.categoryName, input.category));
   if (input.department && input.department !== "all") filters.push(eq(assets.departmentName, input.department));
   if (input.location && input.location !== "all") filters.push(eq(assets.locationName, input.location));
@@ -139,7 +161,8 @@ export async function getCurrentMovementReport(input: { status?: string; categor
   if (!db) return [];
 
   const filters = [];
-  if (input.status && input.status !== "all") filters.push(eq(assets.status, input.status as typeof assets.status.enumValues[number]));
+  const statusCondition = statusFilterSql(input.status);
+  if (statusCondition) filters.push(statusCondition);
   if (input.category && input.category !== "all") filters.push(eq(assets.categoryName, input.category));
   const where = filters.length ? and(...filters) : undefined;
 
