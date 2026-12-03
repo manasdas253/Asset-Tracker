@@ -22,7 +22,7 @@ import {
 import { Link } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { QrExportButton } from "@/components/QrExportButton";
-import { formatINR, formatINRForExport } from "@/lib/currency";
+import { formatINR, formatINRCompact, formatINRForExport } from "@/lib/currency";
 import { downloadMovementReportXlsx, type MovementRow } from "@/lib/movementReportXlsx";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -691,7 +691,7 @@ export function ReportsPage() {
         <ReportCard
           icon={ShieldAlert}
           label="Portfolio value"
-          value={formatINR(kpis?.totalCost ?? 0)}
+          value={formatINRCompact(kpis?.totalCost ?? 0)}
         />
       </div>
       <Card className="rounded-[22px] border-slate-200/80">

@@ -12,7 +12,7 @@ import {
   ChevronRight,
   CircleAlert,
   Clock3,
-  DollarSign,
+  IndianRupee,
   Download,
   FilePlus2,
   Laptop,
@@ -53,7 +53,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
-import { formatINR } from "@/lib/currency";
+import { formatINR, formatINRCompact } from "@/lib/currency";
 import { CONDITION_REVIEW_FILTER, groupFilterValue } from "@shared/assetStatusGroups";
 
 const STATUS_COLORS: Record<string, string> = {
@@ -669,12 +669,15 @@ export default function Home() {
                   Portfolio value
                 </CardTitle>
               </div>
-              <DollarSign className="h-5 w-5 text-[#d71920]" />
+              <IndianRupee className="h-5 w-5 text-[#d71920]" />
             </div>
           </CardHeader>
           <CardContent className="px-6 pb-6">
-            <p className="text-3xl font-black tracking-[-0.06em]">
-              {formatINR(kpis?.totalCost ?? 0)}
+            <p className="text-3xl font-black tracking-[-0.06em]" data-testid="total-value" title={formatINR(kpis?.totalCost ?? 0)}>
+              {formatINRCompact(kpis?.totalCost ?? 0)}
+            </p>
+            <p className="mt-1 text-xs font-semibold text-[#dbeceb]" data-testid="total-value-exact">
+              {formatINR(kpis?.totalCost ?? 0)} exact
             </p>
             <p className="mt-2 text-xs leading-5 text-[#b7d1d5]">
               Recorded purchase cost across the live asset register. Demo

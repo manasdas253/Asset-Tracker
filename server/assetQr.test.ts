@@ -134,8 +134,9 @@ describe("persistent QR registration and lookup", () => {
     expect(asset().purchaseCost).toBe("120000.50");
 
     // Required columns are never blanked by an empty edit.
+    expect(asset().currency).toBe("INR");
     await caller.update({ id: created.id, changes: { currency: "" } });
-    expect(asset().currency).toBe("USD");
+    expect(asset().currency).toBe("INR");
     await expect(caller.update({ id: created.id, changes: { name: "" } })).rejects.toMatchObject({ code: "BAD_REQUEST" });
 
     await expect(caller.create({ assetId: "EDIT-2", name: "Bad cost", purchaseCost: "abc" })).rejects.toMatchObject({ code: "BAD_REQUEST" });

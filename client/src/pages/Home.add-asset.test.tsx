@@ -17,7 +17,7 @@ vi.mock("wouter", () => ({
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     asset: {
-      dashboard: { useQuery: () => ({ isLoading: false, data: { kpis: { total: 9, available: 3, inUse: 3, needsAttention: 2, assigned: 1, checkedOut: 2, underMaintenance: 1, damaged: 0, lost: 1, retired: 1, conditionReview: 1, utilization: 33, totalCost: 0, dueWarranty: 0, maintenanceDue: 0 }, status: [{ key: "available", name: "Available", value: 3 }, { key: "assigned", name: "Assigned", value: 1 }, { key: "checked_out", name: "Checked Out", value: 2 }, { key: "under_maintenance", name: "Under Maintenance", value: 1 }, { key: "lost", name: "Lost", value: 1 }, { key: "damaged", name: "Damaged", value: 1 }, { key: "retired", name: "Retired", value: 1 }, { key: "disposed", name: "Disposed", value: 0 }], conditions: [{ key: "good", name: "Good", value: 7 }, { key: "damaged", name: "Damaged", value: 1 }], categories: [], departments: [], activity: [], warranty: [] }, refetch: vi.fn() }) },
+      dashboard: { useQuery: () => ({ isLoading: false, data: { kpis: { total: 9, available: 3, inUse: 3, needsAttention: 2, assigned: 1, checkedOut: 2, underMaintenance: 1, damaged: 0, lost: 1, retired: 1, conditionReview: 1, utilization: 33, totalCost: 123456789, dueWarranty: 0, maintenanceDue: 0 }, status: [{ key: "available", name: "Available", value: 3 }, { key: "assigned", name: "Assigned", value: 1 }, { key: "checked_out", name: "Checked Out", value: 2 }, { key: "under_maintenance", name: "Under Maintenance", value: 1 }, { key: "lost", name: "Lost", value: 1 }, { key: "damaged", name: "Damaged", value: 1 }, { key: "retired", name: "Retired", value: 1 }, { key: "disposed", name: "Disposed", value: 0 }], conditions: [{ key: "good", name: "Good", value: 7 }, { key: "damaged", name: "Damaged", value: 1 }], categories: [], departments: [], activity: [], warranty: [] }, refetch: vi.fn() }) },
       seedDemo: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
     },
   },
@@ -66,6 +66,13 @@ describe("Home Add asset CTA", () => {
     const tileHrefs = ["Available", "In use", "Needs attention"].map(label => tile(label)?.getAttribute("href"));
     expect(tileHrefs).toContain("/assets?status=group:in_use");
     expect(tileHrefs).toContain("/assets?status=group:needs_attention");
+  });
+
+  it("shows total asset value in crore with the exact rupee amount underneath", () => {
+    render(<Home />);
+    expect(screen.getByTestId("total-value").textContent).toBe("₹12.35 Cr");
+    expect(screen.getByTestId("total-value-exact").textContent).toBe("₹12,34,56,789 exact");
+    expect(document.body.textContent).not.toMatch(/USD|\$/);
   });
 
   it("navigates to the Registration page when clicked", () => {
