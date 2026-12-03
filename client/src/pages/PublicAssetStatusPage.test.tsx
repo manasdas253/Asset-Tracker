@@ -37,7 +37,7 @@ describe("public scan view", () => {
   it("shows the complete authorized product record", () => {
     mocks.query.mockReturnValue(result());
     render(<PublicAssetStatusPage />);
-    for (const value of ["Latitude 5440", "7K2F9Q3", "15 Mar 2026", "Hyderabad HO", "Tower A", "Three year onsite", "Handle with care", "Office laptop", "INR 0.00"]) expect(screen.getAllByText(value).length).toBeGreaterThan(0);
+    for (const value of ["Latitude 5440", "7K2F9Q3", "15 Mar 2026", "Hyderabad HO", "Tower A", "Three year onsite", "Handle with care", "Office laptop", "₹0"]) expect(screen.getAllByText(value).length).toBeGreaterThan(0);
     expect(mocks.query).toHaveBeenCalledWith({ token: "QR-PERMANENT" }, expect.objectContaining({ refetchInterval: 15000, refetchOnWindowFocus: true, refetchOnMount: "always" }));
   });
 

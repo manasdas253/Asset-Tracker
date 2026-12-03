@@ -3,6 +3,7 @@ import React from "react";
 import { CircleAlert, Package, QrCode } from "lucide-react";
 import { Link, useRoute } from "wouter";
 import { trpc } from "@/lib/trpc";
+import { formatINR } from "@/lib/currency";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -29,7 +30,7 @@ export default function PublicAssetStatusPage({ byId = false }: { byId?: boolean
   const groups = [
     { title: "Product details", values: [["Unique ID", asset.assetId], ["Product name", asset.name], ["Category", asset.categoryName], ["Subcategory", asset.subcategory], ["Asset type", asset.assetType], ["Manufacturer", asset.manufacturer], ["Brand", asset.brand], ["Model", asset.model], ["Model number", asset.modelNumber], ["Serial number", asset.serialNumber], ["SKU", asset.sku], ["Barcode", asset.barcodeNumber], ["Condition", asset.condition], ["Description", asset.description]] },
     { title: "Location & assignment", values: [["Location", asset.locationName], ["Building", asset.building], ["Floor", asset.floor], ["Storage location", asset.storageLocation], ["Department", asset.departmentName], ["Assigned to", asset.assignedEmployeeName], ["Employee ID", asset.assignedEmployeeCode], ["Assigned date", formatDate(asset.assignedAt)], ["Expected return", formatDate(asset.expectedReturnDate)]] },
-    { title: "Purchase & warranty", values: [["Purchase date", formatDate(asset.purchaseDate)], ["Purchase cost", asset.purchaseCost == null ? null : `${asset.currency} ${Number(asset.purchaseCost).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`], ["Vendor", asset.vendor], ["Invoice number", asset.invoiceNumber], ["Purchase order", asset.purchaseOrderNumber], ["Warranty provider", asset.warrantyProvider], ["Warranty start", formatDate(asset.warrantyStartDate)], ["Warranty expiry", formatDate(asset.warrantyExpiryDate)], ["Warranty terms", asset.warrantyTerms]] },
+    { title: "Purchase & warranty", values: [["Purchase date", formatDate(asset.purchaseDate)], ["Purchase cost", asset.purchaseCost == null ? null : formatINR(asset.purchaseCost)], ["Vendor", asset.vendor], ["Invoice number", asset.invoiceNumber], ["Purchase order", asset.purchaseOrderNumber], ["Warranty provider", asset.warrantyProvider], ["Warranty start", formatDate(asset.warrantyStartDate)], ["Warranty expiry", formatDate(asset.warrantyExpiryDate)], ["Warranty terms", asset.warrantyTerms]] },
     { title: "Record & movement", values: [["Checked out", formatDate(asset.lastCheckoutAt, true)], ["Checked in", formatDate(asset.lastCheckinAt, true)], ["Registered", formatDate(asset.createdAt, true)], ["Last updated", formatDate(asset.updatedAt, true)], ["Last activity", formatDate(asset.lastActivityAt, true)], ["Retired", formatDate(asset.retiredAt)], ["Notes", asset.notes]] },
   ];
   const isCheckedOut = asset.status === "checked_out";
