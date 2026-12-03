@@ -132,7 +132,7 @@ async function createAssetRecord(input: z.infer<typeof assetInput>, req: Paramet
     assetId, subAssetId: asOptional(input.subAssetId), name: input.name, categoryName: asOptional(input.categoryName), subcategory: asOptional(input.subcategory), assetType: asOptional(input.assetType),
     description: asOptional(input.description), serialNumber: asOptional(input.serialNumber), manufacturer: asOptional(input.manufacturer), brand: asOptional(input.brand), model: asOptional(input.model),
     modelNumber: asOptional(input.modelNumber), sku: asOptional(input.sku), barcodeNumber: asOptional(input.barcodeNumber), purchaseDate: dates.purchaseDate, purchaseCost: costForDb(input.purchaseCost) ?? undefined,
-    currency: input.currency ?? "USD", vendor: asOptional(input.vendor), invoiceNumber: asOptional(input.invoiceNumber), purchaseOrderNumber: asOptional(input.purchaseOrderNumber),
+    currency: input.currency ?? "INR", vendor: asOptional(input.vendor), invoiceNumber: asOptional(input.invoiceNumber), purchaseOrderNumber: asOptional(input.purchaseOrderNumber),
     warrantyProvider: asOptional(input.warrantyProvider), warrantyStartDate: dates.warrantyStartDate, warrantyExpiryDate: dates.warrantyExpiryDate, warrantyTerms: asOptional(input.warrantyTerms),
     departmentName: asOptional(input.departmentName), locationName: asOptional(input.locationName), building: asOptional(input.building), floor: asOptional(input.floor), storageLocation: asOptional(input.storageLocation),
     condition: input.condition ?? "good", status: input.status ?? "available", notes: asOptional(input.notes), imageUrl: asOptional(input.imageUrl), isDemo: input.isDemo ? 1 : 0, lastActivityAt: now,
@@ -403,7 +403,7 @@ export const assetRouter = router({
       if (parsedCost === "invalid") { errors.push({ rowNumber, fieldName: "Purchase Cost (INR ₹)", message: "Purchase Cost (INR ₹) must be a number.", rawData: JSON.stringify(row) }); continue; }
       try {
         const now = new Date();
-        const result = await db.insert(assets).values({ assetId, subAssetId, name, categoryName: get(indexMap.category), brand: get(indexMap.brand), model: get(indexMap.model), serialNumber: serial, departmentName: get(indexMap.department), locationName: get(indexMap.location), purchaseCost: cost?.toFixed(2), currency: "USD", condition: "good", status: "available", isDemo: 0, lastActivityAt: now });
+        const result = await db.insert(assets).values({ assetId, subAssetId, name, categoryName: get(indexMap.category), brand: get(indexMap.brand), model: get(indexMap.model), serialNumber: serial, departmentName: get(indexMap.department), locationName: get(indexMap.location), purchaseCost: cost?.toFixed(2), currency: "INR", condition: "good", status: "available", isDemo: 0, lastActivityAt: now });
         const assetDbId = Number(result[0].insertId);
         await createQr(db, assetDbId, ctx.req);
         await db.insert(assetEvents).values({ assetId: assetDbId, eventType: "created", title: "Asset imported", description: `${assetId} was created from ${input.fileName}.`, actorName: "Bulk import", occurredAt: now });
@@ -439,7 +439,7 @@ export const assetRouter = router({
     ];
     for (const item of demo) {
       const now = new Date();
-      const result = await db.insert(assets).values({ ...item, isDemo: 1, currency: "USD", lastActivityAt: now });
+      const result = await db.insert(assets).values({ ...item, isDemo: 1, currency: "INR", lastActivityAt: now });
       const id = Number(result[0].insertId);
       const qr = await createQr(db, id, ctx.req);
       await db.insert(assetEvents).values({ assetId: id, eventType: "created", title: "Demo asset registered", description: `${item.assetId} is clearly marked as demo data.`, actorName: "Demo seed", occurredAt: now });
