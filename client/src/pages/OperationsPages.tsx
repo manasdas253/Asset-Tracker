@@ -1353,6 +1353,12 @@ export function BulkOperationsPage() {
   const [status, setStatus] = useState("");
   const [locationName, setLocationName] = useState("");
   const [categoryName, setCategoryName] = useState("");
+  const [condition, setCondition] = useState("");
+  // Moving assets back into service: suggest "Good" so a repaired asset isn't left marked Damaged.
+  const chooseStatus = (value: string) => {
+    setStatus(value);
+    if (["available", "assigned", "checked_out"].includes(value) && !condition) setCondition("good");
+  };
   const utils = trpc.useUtils();
   const update = trpc.asset.bulkUpdate.useMutation({
     onSuccess: result => {
@@ -1457,14 +1463,16 @@ export function BulkOperationsPage() {
             Confirmed update
           </CardTitle>
           <p className="mt-1 text-xs text-slate-400">
-            Leave a field blank to preserve its current value. All selected rows
-            receive an activity and audit event.
+            Leave a field blank to preserve its current value. Moving assets
+            back to Available, Assigned or Checked out sets their condition to
+            Good unless you choose another. All selected rows receive an
+            activity and audit event.
           </p>
         </CardHeader>
-        <CardContent className="grid gap-3 px-6 pb-6 sm:grid-cols-3">
+        <CardContent className="grid gap-3 px-6 pb-6 sm:grid-cols-4">
           <BulkSelect
             value={status}
-            onChange={setStatus}
+            onChange={chooseStatus}
             options={[
               ["", "Preserve status"],
               ["available", "Available"],
@@ -1475,6 +1483,18 @@ export function BulkOperationsPage() {
               ["damaged", "Damaged"],
               ["retired", "Retired"],
               ["disposed", "Disposed"],
+            ]}
+          />
+          <BulkSelect
+            value={condition}
+            onChange={setCondition}
+            options={[
+              ["", "Preserve condition"],
+              ["new", "Condition: New"],
+              ["good", "Condition: Good"],
+              ["fair", "Condition: Fair"],
+              ["damaged", "Condition: Damaged"],
+              ["critical", "Condition: Critical"],
             ]}
           />
           <BulkSelect
@@ -1501,7 +1521,7 @@ export function BulkOperationsPage() {
             disabled={
               !selected.length ||
               update.isPending ||
-              (!status && !locationName && !categoryName)
+              (!status && !condition && !locationName && !categoryName)
             }
             onClick={() => {
               if (!window.confirm(`Update ${selected.length} selected assets?`))
@@ -1509,12 +1529,13 @@ export function BulkOperationsPage() {
               update.mutate({
                 ids: selected,
                 status: status ? (status as any) : undefined,
+                condition: condition ? (condition as any) : undefined,
                 locationName: locationName || undefined,
                 categoryName: categoryName || undefined,
                 confirm: true,
               });
             }}
-            className="rounded-xl bg-[#151a20] text-white hover:bg-[#7f0d12] sm:col-span-3"
+            className="rounded-xl bg-[#151a20] text-white hover:bg-[#7f0d12] sm:col-span-4"
           >
             {update.isPending ? "Updating…" : "Confirm bulk update"}
           </Button>

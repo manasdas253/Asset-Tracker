@@ -17,7 +17,7 @@ vi.mock("wouter", () => ({
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     asset: {
-      dashboard: { useQuery: () => ({ isLoading: false, data: { kpis: { total: 9, available: 3, assigned: 1, checkedOut: 2, underMaintenance: 1, damaged: 1, lost: 1, retired: 1, utilization: 22, totalCost: 0, dueWarranty: 0, maintenanceDue: 0 }, status: [{ key: "available", name: "Available", value: 3 }, { key: "assigned", name: "Assigned", value: 1 }, { key: "checked_out", name: "Checked Out", value: 2 }, { key: "under_maintenance", name: "Under Maintenance", value: 1 }, { key: "lost", name: "Lost", value: 1 }, { key: "damaged", name: "Damaged", value: 1 }, { key: "retired", name: "Retired", value: 1 }, { key: "disposed", name: "Disposed", value: 0 }], conditions: [{ key: "good", name: "Good", value: 7 }, { key: "damaged", name: "Damaged", value: 1 }], categories: [], departments: [], activity: [], warranty: [] }, refetch: vi.fn() }) },
+      dashboard: { useQuery: () => ({ isLoading: false, data: { kpis: { total: 9, available: 3, inUse: 3, needsAttention: 2, assigned: 1, checkedOut: 2, underMaintenance: 1, damaged: 0, lost: 1, retired: 1, conditionReview: 1, utilization: 33, totalCost: 0, dueWarranty: 0, maintenanceDue: 0 }, status: [{ key: "available", name: "Available", value: 3 }, { key: "assigned", name: "Assigned", value: 1 }, { key: "checked_out", name: "Checked Out", value: 2 }, { key: "under_maintenance", name: "Under Maintenance", value: 1 }, { key: "lost", name: "Lost", value: 1 }, { key: "damaged", name: "Damaged", value: 1 }, { key: "retired", name: "Retired", value: 1 }, { key: "disposed", name: "Disposed", value: 0 }], conditions: [{ key: "good", name: "Good", value: 7 }, { key: "damaged", name: "Damaged", value: 1 }], categories: [], departments: [], activity: [], warranty: [] }, refetch: vi.fn() }) },
       seedDemo: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
     },
   },
@@ -50,6 +50,22 @@ describe("Home Add asset CTA", () => {
     expect(statusCard.getByText("Check In")).toBeTruthy();
     expect(statusCard.getByText(/Condition signal · Damaged/)).toBeTruthy();
     expect(statusCard.getByText("Lifecycle flow")).toBeTruthy();
+  });
+
+  it("shows tiles that add up to Total, each linking to the matching asset list", () => {
+    render(<Home />);
+    const tile = (label: string) => screen.getAllByText(label).map(node => node.closest("a")).find(link => link?.querySelector("p, span, div")) as HTMLAnchorElement;
+    expect(screen.getByText("incl. 1 retired / disposed")).toBeTruthy();
+    expect(screen.getByText(/2 checked out · 1 assigned · 33% utilization/)).toBeTruthy();
+    expect(screen.getByText(/1 maintenance · 0 damaged · 1 lost/)).toBeTruthy();
+    const split = within(screen.getByTestId("status-split"));
+    expect(split.getByText(/3 \+ 3 \+ 2 \+ 1 =/)).toBeTruthy();
+    const hrefs = split.getAllByRole("link").map(link => link.getAttribute("href"));
+    expect(hrefs).toEqual(["/assets?status=available", "/assets?status=group:in_use", "/assets?status=group:needs_attention", "/assets?status=group:retired", "/assets?status=review:condition"]);
+    expect(screen.getByTestId("condition-review").textContent).toContain("1 asset is in service but marked Damaged or Critical");
+    const tileHrefs = ["Available", "In use", "Needs attention"].map(label => tile(label)?.getAttribute("href"));
+    expect(tileHrefs).toContain("/assets?status=group:in_use");
+    expect(tileHrefs).toContain("/assets?status=group:needs_attention");
   });
 
   it("navigates to the Registration page when clicked", () => {

@@ -54,6 +54,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
 import { formatINR } from "@/lib/currency";
+import { CONDITION_REVIEW_FILTER, groupFilterValue } from "@shared/assetStatusGroups";
 
 const STATUS_COLORS: Record<string, string> = {
   available: "#16b99a",
@@ -221,7 +222,7 @@ export default function Home() {
         <MetricCard
           label="Total assets"
           value={kpis?.total ?? 0}
-          caption="Tracked in workspace"
+          caption={`incl. ${kpis?.retired ?? 0} retired / disposed`}
           icon={Boxes}
           accent="teal"
           href="/assets"
@@ -229,32 +230,29 @@ export default function Home() {
         <MetricCard
           label="Available"
           value={kpis?.available ?? 0}
-          caption={`${activeRate}% utilization`}
+          caption="Ready to issue"
           icon={CheckCircle2}
           accent="mint"
-          href="/assets?status=available"
+          href={`/assets?status=${groupFilterValue("available")}`}
         />
         <MetricCard
-          label="Checked out"
-          value={kpis?.checkedOut ?? 0}
-          caption="Currently in use"
+          label="In use"
+          value={kpis?.inUse ?? 0}
+          caption={`${kpis?.checkedOut ?? 0} checked out · ${kpis?.assigned ?? 0} assigned · ${activeRate}% utilization`}
           icon={PackageCheck}
           accent="purple"
-          href="/assets?status=checked_out"
+          href={`/assets?status=${groupFilterValue("in_use")}`}
         />
         <MetricCard
           label="Needs attention"
-          value={
-            (kpis?.underMaintenance ?? 0) +
-            (kpis?.damaged ?? 0) +
-            (kpis?.lost ?? 0)
-          }
-          caption={`${kpis?.maintenanceDue ?? 0} due soon`}
+          value={kpis?.needsAttention ?? 0}
+          caption={`${kpis?.underMaintenance ?? 0} maintenance · ${kpis?.damaged ?? 0} damaged · ${kpis?.lost ?? 0} lost`}
           icon={ShieldAlert}
           accent="coral"
-          href="/lifecycle"
+          href={`/assets?status=${groupFilterValue("needs_attention")}`}
         />
       </section>
+      {kpis ? <StatusSplit kpis={kpis} /> : null}
 
       <section className="grid gap-5 xl:grid-cols-[1.4fr_0.9fr]">
         <Card className="overflow-hidden rounded-[24px] border-slate-200/80 shadow-[0_14px_44px_rgba(26,67,85,0.06)]">
@@ -793,6 +791,50 @@ export default function Home() {
         </div>
       </section>
     </div>
+  );
+}
+
+/**
+ * One bar for the whole register: each asset sits in exactly one segment, so
+ * the four tiles add up to Total. Condition problems are listed separately.
+ */
+function StatusSplit({ kpis: raw }: { kpis: Partial<Record<"total" | "available" | "inUse" | "needsAttention" | "retired" | "conditionReview", number>> }) {
+  const kpis = { total: raw.total ?? 0, available: raw.available ?? 0, inUse: raw.inUse ?? 0, needsAttention: raw.needsAttention ?? 0, retired: raw.retired ?? 0, conditionReview: raw.conditionReview ?? 0 };
+  const parts = [
+    { key: "available", label: "Available", value: kpis.available, color: "bg-[#159d77]", href: `/assets?status=${groupFilterValue("available")}` },
+    { key: "in_use", label: "In use", value: kpis.inUse, color: "bg-[#7661ea]", href: `/assets?status=${groupFilterValue("in_use")}` },
+    { key: "needs_attention", label: "Needs attention", value: kpis.needsAttention, color: "bg-[#e67261]", href: `/assets?status=${groupFilterValue("needs_attention")}` },
+    { key: "retired", label: "Retired / disposed", value: kpis.retired, color: "bg-slate-400", href: `/assets?status=${groupFilterValue("retired")}` },
+  ];
+  const sum = parts.reduce((total, part) => total + part.value, 0);
+  return (
+    <Card className="rounded-[22px] border-slate-200/80 shadow-[0_10px_30px_rgba(26,67,85,0.045)]" data-testid="status-split">
+      <CardContent className="space-y-3 p-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <p className="text-xs font-black uppercase tracking-[0.14em] text-slate-500">Where every asset is</p>
+          <p className="text-xs font-semibold text-slate-500">
+            {parts.map(part => part.value.toLocaleString("en-IN")).join(" + ")} = <span className="font-black text-slate-800">{sum.toLocaleString("en-IN")}</span> total
+          </p>
+        </div>
+        <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-100" role="img" aria-label={parts.map(part => `${part.label} ${part.value}`).join(", ")}>
+          {parts.map(part => part.value > 0 ? <div key={part.key} className={part.color} style={{ width: `${kpis.total ? (part.value / kpis.total) * 100 : 0}%` }} /> : null)}
+        </div>
+        <div className="flex flex-wrap gap-x-5 gap-y-1.5">
+          {parts.map(part => (
+            <Link key={part.key} href={part.href} className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[#a50f16]">
+              <span className={`h-2.5 w-2.5 rounded-full ${part.color}`} />
+              {part.label} <span className="font-black text-slate-800">{part.value.toLocaleString("en-IN")}</span>
+            </Link>
+          ))}
+        </div>
+        {kpis.conditionReview > 0 ? (
+          <Link href={`/assets?status=${CONDITION_REVIEW_FILTER}`} className="flex items-center gap-2 rounded-xl border border-[#f3d2a2] bg-[#fff8ec] px-3 py-2 text-xs font-semibold text-[#8a5a12] hover:border-[#e4b26a]" data-testid="condition-review">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            {kpis.conditionReview.toLocaleString("en-IN")} {kpis.conditionReview === 1 ? "asset is" : "assets are"} in service but marked Damaged or Critical. Review condition →
+          </Link>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }
 
