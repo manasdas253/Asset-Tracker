@@ -33,6 +33,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { a4Capacity, buildQrLabelDocument, clampPage, describePerPage, normalizePerPage, pageCount, paginate, perPageOptions, printQrLabelDocument, qrLabelStyles, sheetLayout, type LabelSize } from "@/lib/qrLabels";
 import { LabelSheetPreview } from "@/components/LabelSheetPreview";
+import { PaginationBar, readPageSize, savePageSize } from "@/components/PaginationBar";
+import { keepPreviousData } from "@tanstack/react-query";
 
 const inputClass =
   "h-10 rounded-xl border-slate-200 bg-white text-sm shadow-none focus:border-[#7dcac4] focus:ring-[#ccebe7]";
@@ -873,12 +875,32 @@ export function ReportsPage() {
 }
 
 export function AuditPage() {
-  const activity = trpc.asset.activity.useQuery();
+  // Activity trail: searched and paged on the server, so older events can be found too.
   const [activitySearch, setActivitySearch] = useState("");
-  const [activityLimit, setActivityLimit] = useState(10);
-  const events = (activity.data ?? []).filter(item =>
-    `${item.event.title} ${item.event.description ?? ""} ${item.asset?.assetId ?? "GLOBAL"} ${item.event.eventType}`.toLowerCase().includes(activitySearch.toLowerCase())
+  const [activityQuery, setActivityQuery] = useState("");
+  const [activityPage, setActivityPage] = useState(1);
+  const [activityPageSize, setActivityPageSize] = useState(() => readPageSize("audit-activity-page-size", 10));
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setActivityQuery(current => {
+        const next = activitySearch.trim();
+        if (next !== current) setActivityPage(1);
+        return next;
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [activitySearch]);
+  const activity = trpc.asset.activityPage.useQuery(
+    { search: activityQuery || undefined, page: activityPage, pageSize: activityPageSize as 10 | 25 | 50 | 100 },
+    { placeholderData: keepPreviousData }
   );
+  const events = activity.data?.rows ?? [];
+  const activityTotal = activity.data?.total ?? 0;
+  useEffect(() => {
+    // The server returns the last page if the requested one no longer exists.
+    // Ignore the previous page's results that stay on screen while the next page loads.
+    if (activity.data && !activity.isPlaceholderData && activity.data.page < activityPage) setActivityPage(activity.data.page);
+  }, [activity.data, activity.isPlaceholderData, activityPage]);
   return (
     <ModuleShell
       eyebrow="Governance"
@@ -906,11 +928,11 @@ export function AuditPage() {
         <CardContent className="px-6 pb-6">
           <div className="relative mb-3 mt-2">
             <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
-            <Input aria-label="Search activity trail" className="h-10 rounded-xl pl-10 text-xs shadow-none" placeholder="Search activity, asset ID or event type…" value={activitySearch} onChange={event => { setActivitySearch(event.target.value); setActivityLimit(10); }} />
+            <Input aria-label="Search activity trail" className="h-10 rounded-xl pl-10 text-xs shadow-none" placeholder="Search activity, asset ID or event type…" value={activitySearch} onChange={event => setActivitySearch(event.target.value)} />
           </div>
           {activity.isLoading && <p role="status" className="py-8 text-center text-sm text-slate-500">Loading activity trail…</p>}
           {activity.isError && <p role="alert" className="py-6 text-sm text-red-700">Activity could not be loaded. <button type="button" className="underline" onClick={() => void activity.refetch()}>Try again</button></p>}
-          {events.slice(0, activityLimit).map(item => (
+          {events.map(item => (
             <div
               key={item.event.id}
               className="flex gap-4 border-b border-slate-100 py-4 last:border-0"
@@ -943,7 +965,23 @@ export function AuditPage() {
               text={activitySearch ? "Try another asset ID or search term." : "The event trail will populate as the workspace is used."}
             />
           )}
-          {events.length > activityLimit && <div className="mt-5 flex items-center justify-between gap-3"><span className="text-xs text-slate-400">Showing {Math.min(activityLimit, events.length)} of {events.length} events</span><Button variant="outline" onClick={() => setActivityLimit(current => current + 10)}>Show more activity</Button></div>}
+          {!activity.isError && activityTotal > 0 && (
+            <PaginationBar
+              label="Activity trail pages"
+              itemLabel="events"
+              className="mt-5"
+              busy={activity.isFetching}
+              page={activityPage}
+              pageSize={activityPageSize}
+              total={activityTotal}
+              onPageChange={setActivityPage}
+              onPageSizeChange={value => {
+                savePageSize("audit-activity-page-size", value);
+                setActivityPageSize(value);
+                setActivityPage(1);
+              }}
+            />
+          )}
         </CardContent>
       </Card>
     </ModuleShell>
