@@ -25,6 +25,18 @@ describe("bulk upload sheet reading", () => {
     }
   });
 
+  it("reads invoice and purchase order numbers from the template columns", () => {
+    const [csv] = readBulkSheet(csvFile("Asset name,Asset ID,Invoice number,Purchase order number\nDesk,D-2,INV-0042,PO-0007\n"), "assets.csv");
+    expect(csv).toEqual({ name: "Desk", assetId: "D-2", invoiceNumber: "INV-0042", purchaseOrderNumber: "PO-0007" });
+    const [xlsx] = readBulkSheet(xlsxFile([["Asset name", "Asset ID", "Invoice number", "Purchase order number"], ["Desk", "D-3", 4500123, "PO-9"]]), "assets.xlsx");
+    expect(xlsx).toEqual({ name: "Desk", assetId: "D-3", invoiceNumber: "4500123", purchaseOrderNumber: "PO-9" });
+  });
+
+  it("still reads older templates without the invoice and purchase order columns", () => {
+    const [row] = readBulkSheet(csvFile("Asset name,Asset ID,Vendor / supplier\nDesk,D-4,Acme\n"), "assets.csv");
+    expect(row).toEqual({ name: "Desk", assetId: "D-4", vendor: "Acme" });
+  });
+
   it("does not invent a category or asset type for blank cells", () => {
     const [row] = readBulkSheet(csvFile("Asset name,Asset ID,Category,Asset type\nOffice chair,CH-1,,\n"), "assets.csv");
     expect(row.categoryName).toBeUndefined();
