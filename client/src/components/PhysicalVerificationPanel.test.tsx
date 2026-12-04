@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   review: vi.fn(),
   cycle: vi.fn(),
 }));
+// New Photos & Documents components have their own tests.
+vi.mock("@/components/PhotoComparisonReview", () => ({ PhotoComparisonReview: () => null }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     asset: {

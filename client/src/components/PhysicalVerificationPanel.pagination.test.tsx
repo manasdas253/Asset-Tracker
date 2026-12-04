@@ -6,6 +6,8 @@ import { PhysicalVerificationPanel } from "./PhysicalVerificationPanel";
 import type { VerificationRow } from "@shared/physicalVerification";
 
 const mocks = vi.hoisted(() => ({ report: {} as any, export: vi.fn(), review: vi.fn(), cycle: vi.fn() }));
+// New Photos & Documents components have their own tests.
+vi.mock("@/components/PhotoComparisonReview", () => ({ PhotoComparisonReview: () => null }));
 vi.mock("@/lib/trpc", () => ({
   trpc: { asset: { verification: {
     report: { useQuery: () => mocks.report },

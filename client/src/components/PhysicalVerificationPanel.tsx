@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { Link } from "wouter";
+import { PhotoComparisonReview } from "@/components/PhotoComparisonReview";
 import "./AuditVerification.css";
 
 export function PhysicalVerificationPanel() {
@@ -536,6 +537,7 @@ export function PhysicalVerificationPanel() {
                           {row.photos.length}{" "}
                           {row.photos.length === 1 ? "photo" : "photos"}
                           {row.review ? " · Reviewed" : ""}
+                          {row.photoReview ? ` · Photo: ${row.photoReview}` : ""}
                         </span>
                       </td>
                     </tr>
@@ -630,6 +632,12 @@ export function PhysicalVerificationPanel() {
                               )}
                             </div>
                           </div>
+                          {row.id && (
+                            <PhotoComparisonReview
+                              verificationId={row.id}
+                              onSaved={() => void report.refetch()}
+                            />
+                          )}
                         </td>
                       </tr>
                     )}
