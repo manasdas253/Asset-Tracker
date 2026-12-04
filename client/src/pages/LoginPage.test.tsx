@@ -16,7 +16,9 @@ describe("local employee login", () => {
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Temporary secret password" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(mocks.mutate).toHaveBeenCalledWith({ employeeId: "EMP001", password: "Temporary secret password" });
-    expect(screen.getAllByAltText("CKA Birla Group | IIMS").length).toBe(2);
+    expect(screen.getAllByAltText("CKA Birla Group | IIMS").length).toBe(1);
+    expect(screen.getByRole("heading", { name: "Welcome back" })).toBeTruthy();
+    expect(screen.getAllByText("IIMS (CKA Birla Group)").length).toBeGreaterThan(0);
     expect(screen.queryByText("Continue with Google")).toBeNull();
   });
   it("shows rejected login feedback without exposing a password", () => {
@@ -24,6 +26,26 @@ describe("local employee login", () => {
     render(<LoginPage />);
     expect(screen.getByRole("alert").textContent).toBe(mocks.error.message);
     expect(screen.getByLabelText("Password").getAttribute("type")).toBe("password");
+  });
+  it("keeps the existing field limits and required checks", () => {
+    render(<LoginPage />);
+    const id = screen.getByLabelText("Employee ID");
+    const password = screen.getByLabelText("Password");
+    expect(id.hasAttribute("required")).toBe(true);
+    expect(password.hasAttribute("required")).toBe(true);
+    expect(id.getAttribute("maxLength")).toBe("80");
+    expect(password.getAttribute("maxLength")).toBe("128");
+    expect(id.getAttribute("autoComplete")).toBe("username");
+    expect(password.getAttribute("autoComplete")).toBe("current-password");
+  });
+  it("shows and hides the password without submitting the form", () => {
+    render(<LoginPage />);
+    const password = screen.getByLabelText("Password");
+    fireEvent.click(screen.getByRole("button", { name: "Show password" }));
+    expect(password.getAttribute("type")).toBe("text");
+    fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+    expect(password.getAttribute("type")).toBe("password");
+    expect(mocks.mutate).not.toHaveBeenCalled();
   });
   it("preserves local QR return paths and rejects external redirects", () => {
     expect(safeReturnTo("/asset/QR-EXISTING?scan=1")).toBe("/asset/QR-EXISTING?scan=1");
