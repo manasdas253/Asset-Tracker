@@ -13,7 +13,8 @@
     "db:push": "drizzle-kit generate && drizzle-kit migrate",
     "db:migrate": "drizzle-kit migrate",
     "auth:bootstrap": "tsx scripts/bootstrap-admin.ts",
-    "test:auth:integration": "node scripts/test-auth-integration.mjs"
+    "test:auth:integration": "node scripts/test-auth-integration.mjs",
+    "test:media:integration": "node scripts/test-media-integration.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.693.0",
