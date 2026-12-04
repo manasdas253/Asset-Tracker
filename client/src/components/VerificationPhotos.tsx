@@ -3,7 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 export type UploadedPhoto = { name: string; dataUrl: string };
-async function preparePhoto(file: File): Promise<UploadedPhoto> {
+export async function preparePhoto(file: File): Promise<UploadedPhoto> {
   if (
     !/^image\/(jpeg|png|webp)$/.test(file.type) ||
     file.size > 15 * 1024 * 1024

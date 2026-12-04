@@ -36,3 +36,8 @@ export async function authorizedAssetById(ctx: TrpcContext, id: number) {
   // Employee reads omit private audit, document and transaction collections.
   return { asset, qr, events: [], transactions: [], assignments: [], maintenance: [], audits: [], documents: [] };
 }
+
+/** Same access rule as viewing the asset: admins, or employees granted this asset. */
+export async function authorizeAssetAccess(ctx: TrpcContext, assetId: number) {
+  await authorize(ctx, assetId);
+}

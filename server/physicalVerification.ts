@@ -22,6 +22,7 @@ import {
   type VerificationRow,
 } from "../shared/physicalVerification";
 import { adminProcedure, router } from "./_core/trpc";
+import { photoDecisionLabel } from "../shared/assetMedia";
 import { requireDb } from "./_core/localAuth";
 
 const cycleKey = "physical_verification_cycle";
@@ -41,7 +42,7 @@ async function currentCycle(
   }).format(new Date());
   return { id: `annual-${year}`, name: `Calendar year ${year}` };
 }
-function checkPhotos(photos: z.infer<typeof photoSchema>[]) {
+export function checkPhotos(photos: z.infer<typeof photoSchema>[]) {
   for (const photo of photos) {
     const bytes = Buffer.from(photo.dataUrl.split(",")[1], "base64");
     const mime = photo.dataUrl.slice(5, photo.dataUrl.indexOf(";"));
@@ -173,7 +174,7 @@ export const physicalVerificationRouter = router({
   report: adminProcedure.query(async () => {
     const db = await requireDb();
     const cycle = await currentCycle(db);
-    const [assetRows, events, reviews] = await Promise.all([
+    const [assetRows, events, reviews, photoReviews] = await Promise.all([
       db.select().from(assets),
       db
         .select()
@@ -184,6 +185,11 @@ export const physicalVerificationRouter = router({
         .select()
         .from(assetEvents)
         .where(eq(assetEvents.eventType, "verification_review"))
+        .orderBy(desc(assetEvents.id)),
+      db
+        .select({ metadata: assetEvents.metadata })
+        .from(assetEvents)
+        .where(eq(assetEvents.eventType, "verification_photo_review"))
         .orderBy(desc(assetEvents.id)),
     ]);
     const records = events.map(event => ({
@@ -215,6 +221,16 @@ export const physicalVerificationRouter = router({
         continue;
       }
       if (typeof verificationId === "number" && !reviewByVerification.has(verificationId)) reviewByVerification.set(verificationId, item);
+    }
+    // Photo comparison decisions are reported alongside, never mixed into status or review.
+    const photoReviewByVerification = new Map<number, string>();
+    for (const item of photoReviews) {
+      try {
+        const meta = JSON.parse(item.metadata ?? "{}");
+        if (typeof meta.verificationId === "number" && !photoReviewByVerification.has(meta.verificationId)) photoReviewByVerification.set(meta.verificationId, photoDecisionLabel(meta.decision));
+      } catch {
+        continue;
+      }
     }
     const documentById = new Map(documents.map(item => [item.id, item]));
     const rows: VerificationRow[] = [];
@@ -259,6 +275,7 @@ export const physicalVerificationRouter = router({
           remarks: record.remarks ?? "",
           latestVerificationDate,
           review: review?.description ?? "",
+          photoReview: photoReviewByVerification.get(event.id) ?? "",
           photos: record.photoIds.flatMap(id => {
             const photo = documentById.get(id);
             return photo
