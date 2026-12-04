@@ -41,7 +41,9 @@ import {
 } from "./assetDb";
 import { getDb } from "./db";
 import { authorizedAssetById, authorizedAssetByToken } from "./assetAuthorization";
-import { physicalVerificationRouter } from "./physicalVerification";
+import { checkPhotos, physicalVerificationRouter } from "./physicalVerification";
+import { assetMediaRouter, insertAssetPhoto, setReferencePhoto } from "./assetMedia";
+import { requireDb } from "./_core/localAuth";
 import { verificationDate, photoSchema } from "../shared/physicalVerification";
 import { ASSET_SORT_FIELDS } from "../shared/assetRegister";
 import { CLEARABLE_TEXT_FIELDS, assertAssetValues, assetValueErrors, costForDb, dateForDb, parseCostInput } from "./assetValues";
@@ -172,6 +174,7 @@ function parseCsv(csv: string) {
 
 export const assetRouter = router({
   verification: physicalVerificationRouter,
+  media: assetMediaRouter,
   dashboard: adminProcedure.query(() => getDashboardData()),
   catalog: adminProcedure.query(() => getCatalog()),
   notifications: adminProcedure.query(() => getNotificationSummary()),
@@ -195,13 +198,29 @@ export const assetRouter = router({
   publicByToken: publicProcedure.input(z.object({ token: z.string().trim().min(8).max(96) })).query(({ input, ctx }) => authorizedAssetByToken(ctx, input.token)),
   qrSheet: adminProcedure.input(z.object({ ids: z.array(z.number().int().positive()).min(1).max(100) })).query(async ({ input }) => { const details = await Promise.all(input.ids.map(id => getAssetById(id))); return details.filter((detail): detail is NonNullable<typeof detail> => Boolean(detail)).map(detail => ({ asset: detail.asset, qr: detail.qr })); }),
   qrExport: adminProcedure.input(qrExportInput).query(({ input }) => listQrExportPage(input)),
-  create: adminProcedure.input(assetInput).mutation(async ({ input, ctx }) => {
+  create: adminProcedure.input(assetInput.extend({ referencePhoto: photoSchema.optional() })).mutation(async ({ input, ctx }) => {
+    const { referencePhoto, ...fields } = input;
+    // Check the photo before saving anything, so a bad photo never leaves a half-registered asset.
+    if (referencePhoto) checkPhotos([referencePhoto]);
+    let created: Awaited<ReturnType<typeof createAssetRecord>>;
     try {
-      return await createAssetRecord(input, ctx.req);
+      created = await createAssetRecord(fields, ctx.req);
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       const message = error instanceof Error && error.message.includes("Duplicate") ? "Asset ID or serial number already exists." : "Could not save the asset. Please review the fields and try again.";
       throw new TRPCError({ code: "CONFLICT", message });
+    }
+    if (!referencePhoto) return { ...created, photoSaved: null };
+    try {
+      // The asset is already registered; a photo failure is reported but never undoes it.
+      const db = await requireDb();
+      await db.transaction(async tx => {
+        const documentId = await insertAssetPhoto(tx, created.id, referencePhoto, ctx.user.name);
+        await setReferencePhoto(tx, created.id, documentId, "registration", ctx.user.name);
+      });
+      return { ...created, photoSaved: true };
+    } catch {
+      return { ...created, photoSaved: false };
     }
   }),
   bulkValidate: adminProcedure.input(z.object({ rows: z.array(z.unknown()).min(1).max(500) })).mutation(async ({ input }) => {

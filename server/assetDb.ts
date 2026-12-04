@@ -1,4 +1,5 @@
-import { and, asc, count, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, like, ne, or, sql, type SQL } from "drizzle-orm";
+import { MEDIA_PART_MIME } from "../shared/assetMedia";
 import type { AnyMySqlColumn } from "drizzle-orm/mysql-core";
 import type { AssetSortField, SortDirection } from "../shared/assetRegister";
 import { countStatusGroups, parseStatusFilter } from "../shared/assetStatusGroups";
@@ -250,7 +251,8 @@ export async function getAssetById(id: number) {
   const assignments = await db.select().from(assetAssignments).where(eq(assetAssignments.assetId, id)).orderBy(desc(assetAssignments.createdAt)).limit(30);
   const maintenance = await db.select().from(maintenanceRecords).where(eq(maintenanceRecords.assetId, id)).orderBy(desc(maintenanceRecords.createdAt)).limit(20);
   const audits = await db.select().from(auditLogs).where(eq(auditLogs.assetId, id)).orderBy(desc(auditLogs.occurredAt)).limit(30);
-  const documents = await db.select().from(assetDocuments).where(eq(assetDocuments.assetId, id)).orderBy(desc(assetDocuments.createdAt)).limit(30);
+  // Photos & Documents rows are listed by asset.media.list, not in this legacy list.
+  const documents = await db.select().from(assetDocuments).where(and(eq(assetDocuments.assetId, id), or(isNull(assetDocuments.mimeType), ne(assetDocuments.mimeType, MEDIA_PART_MIME)))).orderBy(desc(assetDocuments.createdAt)).limit(30);
   return { asset, qr, events, transactions, assignments, maintenance, audits, documents };
 }
 
