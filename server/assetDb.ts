@@ -276,6 +276,37 @@ export async function getCatalog() {
   return { categories: categories, departments: departmentsRows, locations: locationsRows, employees: employeesRows, settings };
 }
 
+export const ACTIVITY_PAGE_SIZES = [10, 25, 50, 100] as const;
+
+function escapeLike(value: string) {
+  return value.replace(/[\\%_]/g, character => `\\${character}`);
+}
+
+/**
+ * One page of the audit activity trail, searched across every event (not just the latest few).
+ * Search matches the event title, description, type or Asset ID; "GLOBAL" finds events with no asset.
+ */
+export async function listActivityPage(input: { search?: string; page: number; pageSize: number }) {
+  const db = await getDb();
+  if (!db) return { rows: [], total: 0, page: 1, pageSize: input.pageSize, pages: 0 };
+  const search = input.search?.trim() ?? "";
+  let where: SQL | undefined;
+  if (search) {
+    const pattern = `%${escapeLike(search)}%`;
+    const matches: (SQL | undefined)[] = [like(assetEvents.title, pattern), like(assetEvents.description, pattern), like(assetEvents.eventType, pattern), like(assets.assetId, pattern)];
+    if ("global".includes(search.toLowerCase())) matches.push(sql`${assetEvents.assetId} IS NULL`);
+    where = or(...matches);
+  }
+  const [{ total }] = await db.select({ total: sql<number>`count(*)` }).from(assetEvents).leftJoin(assets, eq(assetEvents.assetId, assets.id)).where(where);
+  const count = Number(total);
+  const pages = Math.ceil(count / input.pageSize);
+  const page = Math.min(Math.max(1, input.page), Math.max(1, pages));
+  const rows = count
+    ? await db.select({ event: assetEvents, asset: assets }).from(assetEvents).leftJoin(assets, eq(assetEvents.assetId, assets.id)).where(where).orderBy(desc(assetEvents.occurredAt), desc(assetEvents.id)).limit(input.pageSize).offset((page - 1) * input.pageSize)
+    : [];
+  return { rows, total: count, page, pageSize: input.pageSize, pages };
+}
+
 export async function getRecentActivity() {
   const db = await getDb();
   if (!db) return [];
