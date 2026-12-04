@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PublicAssetStatusPage from "./PublicAssetStatusPage";
 
+// New Photos & Documents components have their own tests.
+vi.mock("@/components/AssetPhotosDocuments", () => ({ AssetPhotosDocuments: () => null, PhotoPicker: () => null }));
 vi.mock("@/components/VerificationSummary", () => ({ VerificationSummary: () => null }));
 const mocks = vi.hoisted(() => ({ query: vi.fn(), refetch: vi.fn(), user: { role: "admin" } }));
 vi.mock("@/_core/hooks/useAuth", () => ({ useAuth: () => ({ user: mocks.user }) }));

@@ -1,4 +1,5 @@
 import { VerificationSummary } from "@/components/VerificationSummary";
+import { AssetPhotosDocuments } from "@/components/AssetPhotosDocuments";
 import React from "react";
 import { CircleAlert, Package, QrCode } from "lucide-react";
 import { Link, useRoute } from "wouter";
@@ -43,6 +44,7 @@ export default function PublicAssetStatusPage({ byId = false }: { byId?: boolean
           {query.isError && <p role="alert" className="text-sm text-amber-700">Updates are temporarily unavailable. Showing the last loaded details.</p>}
           {asset.imageUrl && <img src={asset.imageUrl} alt={asset.name} className="max-h-64 w-full rounded-xl object-contain" />}
           {groups.map(group => <section key={group.title}><h2 className="mb-3 text-base font-bold text-slate-900">{group.title}</h2><dl className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2">{group.values.map(([label, value]) => <div key={label} className="min-w-0 rounded-xl bg-slate-50 p-3"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{label}</dt><dd className="mt-1.5 whitespace-pre-wrap break-words text-sm font-semibold text-slate-800 [overflow-wrap:anywhere]">{value || "—"}</dd></div>)}</dl></section>)}
+          <AssetPhotosDocuments assetId={asset.id} readOnly />
           {user?.role === "admin" && <VerificationSummary assetId={asset.id} />}
           {user?.role === "admin" && qr && <Link href={`/asset/${qr.token}/verify`}><Button className="h-11 w-full rounded-xl">Verified</Button></Link>}
           {user?.role === "admin" && qr && <div className="grid gap-2 sm:grid-cols-2">{asset.status !== "available" ? <Button disabled className="h-11 w-full rounded-xl"><Package className="mr-2 h-4 w-4" /> {isCheckedOut ? "Checked out" : labels[asset.status]}</Button> : <Link href={`/asset/${qr.token}/checkout`}><Button className="h-11 w-full rounded-xl bg-[#151a20] text-white"><Package className="mr-2 h-4 w-4" /> Check out</Button></Link>}<Link href={`/asset/${qr.token}/report-damage`}><Button variant="outline" className="h-11 w-full rounded-xl text-[#c5161d]"><CircleAlert className="mr-2 h-4 w-4" /> Report damage</Button></Link></div>}
