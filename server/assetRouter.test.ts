@@ -59,5 +59,13 @@ describe("asset foundation", () => {
     const caller = appRouter.createCaller(createContext());
     await expect(caller.asset.list({ page: 0, pageSize: 8 })).rejects.toThrow();
     await expect(caller.asset.list({ page: 1, pageSize: 8 })).resolves.toMatchObject({ page: 1, pageSize: 8 });
+    await expect(caller.asset.list({ page: 1, pageSize: 101 })).rejects.toThrow();
+  });
+
+  it("only sorts by whitelisted register columns", async () => {
+    const caller = appRouter.createCaller(createContext());
+    await expect(caller.asset.list({ page: 1, pageSize: 25, sortBy: "status", sortDir: "asc" })).resolves.toMatchObject({ total: 0, rows: [] });
+    await expect(caller.asset.list({ page: 1, pageSize: 25, sortBy: "purchaseCost; DROP TABLE assets" as never })).rejects.toThrow();
+    await expect(caller.asset.list({ page: 1, pageSize: 25, sortDir: "sideways" as never })).rejects.toThrow();
   });
 });

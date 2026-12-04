@@ -1,4 +1,6 @@
-import { and, asc, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import type { AnyMySqlColumn } from "drizzle-orm/mysql-core";
+import type { AssetSortField, SortDirection } from "../shared/assetRegister";
 import { countStatusGroups, parseStatusFilter } from "../shared/assetStatusGroups";
 import { getDb } from "./db";
 import {
@@ -127,13 +129,34 @@ function groupBy<T>(rows: T[], getKey: (row: T) => string, labels?: Record<strin
   return Array.from(counts.entries()).map(([key, value]) => ({ name: labels?.[key] ?? key, value, key }));
 }
 
-export async function listAssets(input: { search?: string; status?: string; category?: string; department?: string; location?: string; page: number; pageSize: number }) {
+const SORT_COLUMNS = {
+  assetId: assets.assetId,
+  name: assets.name,
+  category: assets.categoryName,
+  serialNumber: assets.serialNumber,
+  department: assets.departmentName,
+  location: assets.locationName,
+  owner: assets.assignedEmployeeName,
+  status: assets.status,
+  condition: assets.condition,
+  updatedAt: assets.lastActivityAt,
+} satisfies Record<AssetSortField, AnyMySqlColumn>;
+
+export type ListAssetsInput = { search?: string; status?: string; category?: string; department?: string; location?: string; page: number; pageSize: number; sortBy?: AssetSortField; sortDir?: SortDirection };
+
+/**
+ * One page of the asset register. Sorting, paging and counting run in MySQL,
+ * so a page costs the same whether the register holds 5,000 or 500,000 rows.
+ * Empty values sort last in both directions, and the row id breaks ties so a
+ * row never appears on two pages.
+ */
+export async function listAssets(input: ListAssetsInput) {
   const db = await getDb();
   if (!db) return { rows: [], total: 0, page: input.page, pageSize: input.pageSize };
   const filters = [];
   if (input.search) {
     const term = `%${input.search}%`;
-    filters.push(or(like(assets.assetId, term), like(assets.subAssetId, term), like(assets.name, term), like(assets.serialNumber, term), like(assets.brand, term), like(assets.model, term)));
+    filters.push(or(like(assets.assetId, term), like(assets.subAssetId, term), like(assets.name, term), like(assets.serialNumber, term), like(assets.brand, term), like(assets.model, term), like(assets.assignedEmployeeName, term)));
   }
   const statusCondition = statusFilterSql(input.status);
   if (statusCondition) filters.push(statusCondition);
@@ -141,9 +164,16 @@ export async function listAssets(input: { search?: string; status?: string; cate
   if (input.department && input.department !== "all") filters.push(eq(assets.departmentName, input.department));
   if (input.location && input.location !== "all") filters.push(eq(assets.locationName, input.location));
   const where = filters.length ? and(...filters) : undefined;
-  const all = await db.select().from(assets).where(where).orderBy(desc(assets.lastActivityAt));
-  const start = (input.page - 1) * input.pageSize;
-  return { rows: all.slice(start, start + input.pageSize), total: all.length, page: input.page, pageSize: input.pageSize };
+  const column = SORT_COLUMNS[input.sortBy ?? "updatedAt"] ?? assets.lastActivityAt;
+  const direction = input.sortDir === "asc" ? asc : desc;
+  const [rows, countRows] = await Promise.all([
+    db.select().from(assets).where(where)
+      .orderBy(sql`${column} IS NULL`, direction(column), desc(assets.id))
+      .limit(input.pageSize)
+      .offset((input.page - 1) * input.pageSize),
+    db.select({ total: count() }).from(assets).where(where),
+  ]);
+  return { rows, total: Number(countRows[0]?.total ?? 0), page: input.page, pageSize: input.pageSize };
 }
 
 export async function exportAssets(input: { search?: string; status?: string; category?: string; department?: string; location?: string }) {
