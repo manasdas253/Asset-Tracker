@@ -33,6 +33,7 @@ import {
   getImportHistory,
   getNotificationSummary,
   getRecentActivity,
+  listActivityPage,
   getCurrentMovementReport,
   listAssets,
   exportAssets,
@@ -175,6 +176,7 @@ export const assetRouter = router({
   catalog: adminProcedure.query(() => getCatalog()),
   notifications: adminProcedure.query(() => getNotificationSummary()),
   activity: adminProcedure.query(() => getRecentActivity()),
+  activityPage: adminProcedure.input(z.object({ search: z.string().trim().max(200).optional(), page: z.number().int().min(1).max(100000).default(1), pageSize: z.union([z.literal(10), z.literal(25), z.literal(50), z.literal(100)]).default(10) })).query(({ input }) => listActivityPage(input)),
   importHistory: adminProcedure.query(() => getImportHistory()),
   approvalQueue: adminProcedure.query(() => getApprovalQueue()),
   list: adminProcedure.input(z.object({

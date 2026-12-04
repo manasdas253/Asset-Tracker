@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { downloadPhysicalVerificationXlsx } from "@/lib/physicalVerificationXlsx";
+import { PaginationBar, clampToPages, readPageSize, savePageSize, totalPages } from "@/components/PaginationBar";
 import {
   ArrowRight,
   CheckCheck,
@@ -56,12 +57,6 @@ export function PhysicalVerificationPanel() {
   const [history, setHistory] = useState(() =>
     window.location.hash.startsWith("#verification-")
   );
-  useEffect(() => {
-    if (report.data && window.location.hash.startsWith("#verification-"))
-      document
-        .getElementById(window.location.hash.slice(1))
-        ?.scrollIntoView?.();
-  }, [report.data]);
   const rows =
     (history ? report.data?.history : report.data?.rows)?.filter(
       row =>
@@ -80,6 +75,38 @@ export function PhysicalVerificationPanel() {
         (!filter.status || row.status === filter.status) &&
         (!filter.condition || row.condition === filter.condition)
     ) ?? [];
+  // Pagination: filters, counts and the export still use every matching row; the table shows one page.
+  const [pageSize, setPageSize] = useState(() => readPageSize("av-verification-page-size", 25));
+  const [page, setPage] = useState(1);
+  const pages = totalPages(rows.length, pageSize);
+  const currentPage = clampToPages(page, pages);
+  const pageRows = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const filterKey = JSON.stringify([filter, history]);
+  const lastFilterKey = React.useRef(filterKey);
+  useEffect(() => {
+    // A new search or filter starts again from page 1.
+    if (lastFilterKey.current !== filterKey) {
+      lastFilterKey.current = filterKey;
+      setPage(1);
+    }
+  }, [filterKey]);
+  useEffect(() => {
+    if (page !== currentPage) setPage(currentPage);
+  }, [page, currentPage]);
+  // A #verification-<id> link opens the page that holds that record, then scrolls to it.
+  const deepLinked = React.useRef(false);
+  useEffect(() => {
+    if (!report.data || deepLinked.current || !window.location.hash.startsWith("#verification-")) return;
+    const index = rows.findIndex(row => row.id && `#verification-${row.id}` === window.location.hash);
+    deepLinked.current = true;
+    if (index >= 0) setPage(Math.floor(index / pageSize) + 1);
+  }, [report.data, rows, pageSize]);
+  useEffect(() => {
+    if (report.data && window.location.hash.startsWith("#verification-"))
+      document
+        .getElementById(window.location.hash.slice(1))
+        ?.scrollIntoView?.();
+  }, [report.data, currentPage]);
   const currentRows = report.data?.rows ?? [];
   const counts = {
     Verified: currentRows.filter(row => row.status === "Verified").length,
@@ -402,7 +429,7 @@ export function PhysicalVerificationPanel() {
               </tr>
             </thead>
             <tbody>
-              {rows.map(row => {
+              {pageRows.map(row => {
                 const key = row.id
                   ? String(row.id)
                   : `pending-${row.assetDbId}`;
@@ -638,6 +665,22 @@ export function PhysicalVerificationPanel() {
               </Button>
             )}
           </div>
+        )}
+        {!report.isLoading && !report.isError && rows.length > 0 && (
+          <PaginationBar
+            label="Verification records pages"
+            itemLabel={history ? "records" : "assets"}
+            className="av-pagination"
+            page={currentPage}
+            pageSize={pageSize}
+            total={rows.length}
+            onPageChange={setPage}
+            onPageSizeChange={value => {
+              savePageSize("av-verification-page-size", value);
+              setPageSize(value);
+              setPage(1);
+            }}
+          />
         )}
         <div className="av-register-footer">
           <span>

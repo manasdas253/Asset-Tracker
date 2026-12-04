@@ -197,10 +197,30 @@ export const physicalVerificationRouter = router({
           .from(assetDocuments)
           .where(inArray(assetDocuments.id, ids))
       : [];
+    // Index once instead of scanning every record for every asset (same output, linear time).
+    const recordsByAsset = new Map<number, typeof records>();
+    for (const item of records) {
+      if (item.event.assetId == null) continue;
+      const list = recordsByAsset.get(item.event.assetId);
+      if (list) list.push(item);
+      else recordsByAsset.set(item.event.assetId, [item]);
+    }
+    // Reviews are newest first, so the first review seen for a verification is the one shown.
+    const reviewByVerification = new Map<number, (typeof reviews)[number]>();
+    for (const item of reviews) {
+      let verificationId: unknown;
+      try {
+        verificationId = JSON.parse(item.metadata ?? "{}").verificationId;
+      } catch {
+        continue;
+      }
+      if (typeof verificationId === "number" && !reviewByVerification.has(verificationId)) reviewByVerification.set(verificationId, item);
+    }
+    const documentById = new Map(documents.map(item => [item.id, item]));
     const rows: VerificationRow[] = [];
     const allHistory: VerificationRow[] = [];
     for (const asset of assetRows) {
-      const history = records.filter(({ event }) => event.assetId === asset.id);
+      const history = recordsByAsset.get(asset.id) ?? [];
       const latestVerificationDate =
         history
           .filter(({ record }) => record.status === "Verified")
@@ -231,9 +251,7 @@ export const physicalVerificationRouter = router({
           review: "",
         });
       for (const { event, record } of history) {
-        const review = reviews.find(
-          item => JSON.parse(item.metadata!).verificationId === event.id
-        );
+        const review = reviewByVerification.get(event.id);
         const row: VerificationRow = {
           ...record,
           id: event.id,
@@ -242,7 +260,7 @@ export const physicalVerificationRouter = router({
           latestVerificationDate,
           review: review?.description ?? "",
           photos: record.photoIds.flatMap(id => {
-            const photo = documents.find(item => item.id === id);
+            const photo = documentById.get(id);
             return photo
               ? [{ id, name: photo.fileName, dataUrl: photo.fileUrl }]
               : [];
