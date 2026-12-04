@@ -1,0 +1,8 @@
+import { CONDITION_REVIEW, CONDITION_REVIEW_FILTER, STATUS_GROUPS, groupFilterValue, type StatusGroup } from "@shared/assetStatusGroups";
+
+export const statusLabel: Record<string, string> = { available: "Available", assigned: "Assigned", checked_out: "Checked out", under_maintenance: "Under maintenance", lost: "Lost", damaged: "Damaged", retired: "Retired", disposed: "Disposed" };
+// Groups first (as on the dashboard), then each single status.
+export const statusFilterOptions: [string, string][] = [["all", "All statuses"], ...(Object.keys(STATUS_GROUPS) as StatusGroup[]).filter(group => STATUS_GROUPS[group].statuses.length > 1).map(group => [groupFilterValue(group), `${STATUS_GROUPS[group].label} (${STATUS_GROUPS[group].statuses.map(status => statusLabel[status]).join(" + ")})`] as [string, string]), [CONDITION_REVIEW_FILTER, CONDITION_REVIEW.label], ...Object.entries(statusLabel)];
+export const statusStyle: Record<string, string> = { available: "bg-[#e8f8f2] text-[#128564] border-[#bfe8d8]", assigned: "bg-[#eaf4fb] text-[#2476a6] border-[#c7e0f0]", checked_out: "bg-[#f0edff] text-[#6c58d8] border-[#d9d1ff]", under_maintenance: "bg-[#fff7df] text-[#aa7813] border-[#f1dfa6]", lost: "bg-[#fff0ed] text-[#d76554] border-[#f3c9c1]", damaged: "bg-[#fff0ed] text-[#d76554] border-[#f3c9c1]", retired: "bg-slate-100 text-slate-500 border-slate-200", disposed: "bg-slate-100 text-slate-500 border-slate-200" };
+export const conditionLabel: Record<string, string> = { new: "New", good: "Good", fair: "Fair", damaged: "Damaged", critical: "Critical" };
+export const conditionStyle: Record<string, string> = { new: "text-[#128564]", good: "text-[#128564]", fair: "text-[#aa7813]", damaged: "text-[#d76554]", critical: "text-[#b42318]" };
