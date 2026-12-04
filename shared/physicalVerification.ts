@@ -57,6 +57,8 @@ export type VerificationRow = {
   photos: { id: number; name: string; dataUrl: string }[];
   latestVerificationDate: string;
   review: string;
+  /** Latest admin photo comparison decision label, "" when none. Separate from status. */
+  photoReview?: string;
 };
 export function locationsMatch(actual: string, registered: string | null) {
   const normalize = (value: string) =>
