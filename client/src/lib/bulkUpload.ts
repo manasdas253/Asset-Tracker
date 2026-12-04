@@ -2,7 +2,7 @@ import * as XLSX from "xlsx";
 
 /** Spreadsheet column label → asset field. Same fields as Register Asset. */
 export const BULK_FIELDS = [
-  ["Asset name", "name"], ["Asset ID", "assetId"], ["Sub Asset ID", "subAssetId"], ["Category", "categoryName"], ["Subcategory", "subcategory"], ["Asset type", "assetType"], ["Serial number", "serialNumber"], ["Brand", "brand"], ["Model", "model"], ["Purchase date", "purchaseDate"], ["Purchase cost (INR ₹)", "purchaseCost"], ["Vendor / supplier", "vendor"], ["Warranty expiry", "warrantyExpiryDate"], ["Department", "departmentName"], ["Location", "locationName"], ["Condition", "condition"], ["Lifecycle status", "status"], ["Notes", "notes"],
+  ["Asset name", "name"], ["Asset ID", "assetId"], ["Sub Asset ID", "subAssetId"], ["Category", "categoryName"], ["Subcategory", "subcategory"], ["Asset type", "assetType"], ["Serial number", "serialNumber"], ["Brand", "brand"], ["Model", "model"], ["Purchase date", "purchaseDate"], ["Purchase cost (INR ₹)", "purchaseCost"], ["Vendor / supplier", "vendor"], ["Invoice number", "invoiceNumber"], ["Purchase order number", "purchaseOrderNumber"], ["Warranty expiry", "warrantyExpiryDate"], ["Department", "departmentName"], ["Location", "locationName"], ["Condition", "condition"], ["Lifecycle status", "status"], ["Notes", "notes"],
 ] as const;
 
 /** The server accepts at most this many rows per validate/create request. */
