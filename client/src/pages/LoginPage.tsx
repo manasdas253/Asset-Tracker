@@ -70,6 +70,8 @@ const SCENE_STYLES = `
 @media (prefers-reduced-motion: reduce){.iims-bob,.iims-bob-late{animation:none}}
 .iims-login input::placeholder{color:#7d8794}
 .iims-login input:focus{outline:none;border-color:#e04a50;box-shadow:0 0 0 4px rgba(227,30,36,.22)}
+.iims-login input:-webkit-autofill,.iims-login input:-webkit-autofill:hover{-webkit-text-fill-color:#fff;caret-color:#fff;-webkit-box-shadow:0 0 0 1000px #0d1117 inset;box-shadow:0 0 0 1000px #0d1117 inset;transition:background-color 9999s ease-out 0s}
+.iims-login input:-webkit-autofill:focus{-webkit-text-fill-color:#fff;-webkit-box-shadow:0 0 0 1000px #0d1117 inset,0 0 0 4px rgba(227,30,36,.22);box-shadow:0 0 0 1000px #0d1117 inset,0 0 0 4px rgba(227,30,36,.22)}
 `;
 
 const cardText: React.CSSProperties = { fontFamily: "'Space Grotesk', Inter, sans-serif" };
