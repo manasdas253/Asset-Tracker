@@ -31,7 +31,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import { AssetQrLabel, buildQrLabelDocument, printQrLabelDocument, qrLabelStyles, type LabelSize } from "@/lib/qrLabels";
+import { a4Capacity, buildQrLabelDocument, clampPage, describePerPage, normalizePerPage, pageCount, paginate, perPageOptions, printQrLabelDocument, qrLabelStyles, sheetLayout, type LabelSize } from "@/lib/qrLabels";
+import { LabelSheetPreview } from "@/components/LabelSheetPreview";
 
 const inputClass =
   "h-10 rounded-xl border-slate-200 bg-white text-sm shadow-none focus:border-[#7dcac4] focus:ring-[#ccebe7]";
@@ -382,164 +383,278 @@ export function MaintenancePage() {
   );
 }
 
+/** Most labels one print or download job can hold (about 29 full standard A4 sheets). */
+const MAX_LABELS_PER_JOB = 1000;
+/** The server returns at most 100 labels per request; larger jobs are fetched in batches. */
+const LABEL_FETCH_BATCH = 100;
+const CHOOSER_PAGE_SIZE = 60;
+
 export function QrLabelsPage() {
+  const utils = trpc.useUtils();
+  // Asset chooser: search and page through the whole register.
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [chooserPage, setChooserPage] = useState(1);
+  useEffect(() => {
+    const timer = setTimeout(() => { setQuery(search.trim()); setChooserPage(1); }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
   const assets = trpc.asset.list.useQuery({
-    page: 1,
-    pageSize: 100,
+    page: chooserPage,
+    pageSize: CHOOSER_PAGE_SIZE,
+    search: query || undefined,
     status: "all",
     category: "all",
     department: "all",
     location: "all",
+    sortBy: "assetId",
+    sortDir: "asc",
   });
-  const [selected, setSelected] = useState<number[]>(() =>
-    (new URLSearchParams(window.location.search).get("ids") ?? "")
-      .split(",")
-      .filter(Boolean)
-      .map(Number)
-      .filter(Number.isFinite)
-  );
   const rows = assets.data?.rows ?? [];
-  const [labelSize, setLabelSize] = useState<LabelSize>("standard");
-  const sheet = trpc.asset.qrSheet.useQuery(
-    { ids: selected },
-    { enabled: selected.length > 0 }
+  const totalMatches = assets.data?.total ?? 0;
+  const chooserPages = Math.max(1, pageCount(totalMatches, CHOOSER_PAGE_SIZE));
+
+  // Selection, kept in the order assets were picked.
+  const [selected, setSelected] = useState<number[]>(() =>
+    Array.from(new Set((new URLSearchParams(window.location.search).get("ids") ?? "")
+      .split(",")
+      .map(Number)
+      .filter(id => Number.isInteger(id) && id > 0))).slice(0, MAX_LABELS_PER_JOB)
   );
-  const toggle = (id: number) =>
-    setSelected(current =>
-      current.includes(id)
-        ? current.filter(value => value !== id)
-        : [...current, id]
-    );
-  const ready = selected.length > 0 && !sheet.isFetching && !sheet.isError && sheet.data?.length === selected.length && sheet.data.every(item => item.qr?.qrDataUrl);
-  const labelDocument = () => buildQrLabelDocument(sheet.data ?? [], labelSize, window.location.origin);
-  const print = () => {
-    if (!ready) return toast.error("Wait for all selected QR labels to load");
-    void printQrLabelDocument(labelDocument());
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const addIds = (ids: number[]) => setSelected(current => {
+    const next = [...current, ...ids.filter(id => !current.includes(id))];
+    if (next.length > MAX_LABELS_PER_JOB) toast.error(`Up to ${MAX_LABELS_PER_JOB} labels per print job. Print this batch, then select the next.`);
+    return next.slice(0, MAX_LABELS_PER_JOB);
+  });
+  const toggle = (id: number) => selectedSet.has(id) ? setSelected(current => current.filter(value => value !== id)) : addIds([id]);
+  const pageRowIds = rows.map(row => row.id);
+  const pageAllSelected = pageRowIds.length > 0 && pageRowIds.every(id => selectedSet.has(id));
+
+  // Sheet layout and label pages.
+  const [labelSize, setLabelSize] = useState<LabelSize>("standard");
+  const [perPage, setPerPage] = useState(() => a4Capacity("standard").max);
+  const layout = sheetLayout(labelSize, perPage);
+  const changeSize = (size: LabelSize) => {
+    setLabelSize(size);
+    // Keep "label printer" if chosen; otherwise use a full A4 sheet of the new size.
+    setPerPage(current => current === 1 ? 1 : a4Capacity(size).max);
   };
-  const downloadSheet = () => {
-    if (!ready) return toast.error("Wait for all selected QR labels to load");
-    download(labelDocument(), `iims-${labelSize}-labels.html`, "text/html");
-    toast.success("Print-ready labels downloaded. Open the file and print at 100% scale.");
+  const totalPages = pageCount(selected.length, layout.perPage);
+  const [labelPage, setLabelPage] = useState(1);
+  const currentPage = clampPage(labelPage, totalPages);
+  useEffect(() => { if (currentPage !== labelPage) setLabelPage(currentPage); }, [currentPage, labelPage]);
+  const pageIds = paginate(selected, layout.perPage)[currentPage - 1] ?? [];
+  const sheet = trpc.asset.qrSheet.useQuery({ ids: pageIds }, { enabled: pageIds.length > 0 });
+  const pageRecords = sheet.data ?? [];
+  const missingOnPage = !sheet.isFetching && sheet.data ? pageIds.length - sheet.data.length : 0;
+  const pageReady = pageIds.length > 0 && !sheet.isFetching && !sheet.isError && sheet.data?.length === pageIds.length && sheet.data.every(item => item.qr?.qrDataUrl);
+
+  // Print / download all pages: fetch in batches, in selection order.
+  const [job, setJob] = useState<{ done: number; total: number } | null>(null);
+  const fetchAll = async () => {
+    const records: NonNullable<typeof sheet.data> = [];
+    setJob({ done: 0, total: selected.length });
+    try {
+      for (let start = 0; start < selected.length; start += LABEL_FETCH_BATCH) {
+        const ids = selected.slice(start, start + LABEL_FETCH_BATCH);
+        const batch = await utils.asset.qrSheet.fetch({ ids }, { staleTime: 60_000 });
+        records.push(...batch);
+        setJob({ done: Math.min(start + ids.length, selected.length), total: selected.length });
+      }
+    } finally {
+      setJob(null);
+    }
+    const missing = selected.length - records.length;
+    const noQr = records.filter(item => !item.qr?.qrDataUrl).length;
+    if (missing || noQr) {
+      toast.error(`${missing + noQr} selected ${missing + noQr === 1 ? "asset has" : "assets have"} no printable QR label (deleted or QR missing). Remove ${missing + noQr === 1 ? "it" : "them"} from the selection and try again.`);
+      return null;
+    }
+    return records;
   };
+  const allDocument = async () => {
+    const records = await fetchAll().catch(() => { toast.error("Could not load the labels. Please try again."); return null; });
+    return records ? buildQrLabelDocument(records, labelSize, window.location.origin, { perPage: layout.perPage }) : null;
+  };
+  const pageDocument = () => buildQrLabelDocument(pageRecords, labelSize, window.location.origin, { perPage: layout.perPage, firstPage: currentPage, totalPages, totalLabels: selected.length });
+  const fileBase = `iims-${labelSize}-labels-${layout.perPage === 1 ? "label-printer" : `${layout.perPage}-per-page`}`;
+  const printAll = async () => { const html = await allDocument(); if (html) void printQrLabelDocument(html); };
+  const downloadAll = async () => {
+    const html = await allDocument();
+    if (!html) return;
+    download(html, `${fileBase}-${selected.length}.html`, "text/html");
+    toast.success(`${totalPages} ${totalPages === 1 ? "page" : "pages"} downloaded. Open the file and print at 100% scale (or choose "Save as PDF").`);
+  };
+  const printPage = () => { if (!pageReady) return toast.error("Wait for this page's labels to load"); void printQrLabelDocument(pageDocument()); };
+  const downloadPage = () => {
+    if (!pageReady) return toast.error("Wait for this page's labels to load");
+    download(pageDocument(), `${fileBase}-page-${currentPage}-of-${totalPages}.html`, "text/html");
+    toast.success(`Page ${currentPage} downloaded.`);
+  };
+  const busy = job !== null;
+  const firstOnPage = selected.length ? (currentPage - 1) * layout.perPage + 1 : 0;
+  const lastOnPage = Math.min(currentPage * layout.perPage, selected.length);
+
   return (
     <ModuleShell
       eyebrow="Identity"
       title="QR label studio"
-      description="Select assets, preview branded labels, and print persistent QR identities for physical tagging."
+      description="Select assets, preview each printable page, and print or download persistent QR identities for physical tagging."
     >
       <style>{qrLabelStyles}</style>
-      <div className="flex flex-wrap items-center gap-3">
-        <Label htmlFor="label-size">Label size</Label>
-        <select id="label-size" className={`${inputClass} px-3`} value={labelSize} onChange={event => setLabelSize(event.target.value as LabelSize)}>
-          <option value="standard">Standard (60 x 40 mm)</option>
-          <option value="compact">Compact (35 x 35 mm)</option>
-        </select>
-        <p className="text-xs text-slate-500">Print at 100% scale with background graphics enabled.</p>
-      </div>
-      <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[#bde5e1] bg-[#fbf1f1] p-4 sm:flex-row sm:items-center">
+      <Card className="rounded-[22px] border-slate-200/80">
+        <CardContent className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto]">
+          <div className="space-y-1.5">
+            <Label htmlFor="label-size">Label size</Label>
+            <select id="label-size" className={`${inputClass} w-full px-3`} value={labelSize} onChange={event => changeSize(event.target.value as LabelSize)}>
+              <option value="standard">Standard (60 x 40 mm)</option>
+              <option value="compact">Compact (35 x 35 mm)</option>
+            </select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="labels-per-page">Labels per page</Label>
+            <select id="labels-per-page" className={`${inputClass} w-full px-3`} value={layout.perPage} onChange={event => { setPerPage(normalizePerPage(labelSize, event.target.value)); setLabelPage(1); }}>
+              {perPageOptions(labelSize).map(option => <option key={option} value={option}>{describePerPage(labelSize, option)}</option>)}
+            </select>
+          </div>
+          <p className="self-end text-xs leading-5 text-slate-500 lg:max-w-[260px]">
+            Print at <b>100% scale</b> (not "fit to page") with background graphics on. Labels keep their real size on every page.
+          </p>
+        </CardContent>
+      </Card>
+
+      <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[#bde5e1] bg-[#fbf1f1] p-4 lg:flex-row lg:items-center">
         <div className="flex items-start gap-3">
-          <QrCode className="mt-0.5 h-5 w-5 text-[#c5161d]" />
+          <QrCode className="mt-0.5 h-5 w-5 shrink-0 text-[#c5161d]" />
           <div>
-            <p className="text-sm font-black text-slate-800">
-              {selected.length} labels selected
+            <p className="text-sm font-black text-slate-800" data-testid="label-summary">
+              {selected.length} labels selected · {totalPages} {totalPages === 1 ? "page" : "pages"}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Each label keeps its URL even as asset details change.
+              {job ? `Preparing labels ${job.done} / ${job.total}…` : `Each label keeps its URL even as asset details change. Up to ${MAX_LABELS_PER_JOB} labels per job.`}
             </p>
           </div>
         </div>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            className="rounded-xl border-[#e7bfc2] bg-white text-xs font-bold text-[#a50f16]"
-            onClick={() =>
-              setSelected(
-                selected.length === rows.length ? [] : rows.map(row => row.id)
-              )
-            }
-          >
-            {selected.length === rows.length ? "Clear all" : "Select all"}
-          </Button>
+        <div className="flex flex-wrap gap-2">
           <QrExportButton label="Export all QR (ZIP)" className="rounded-xl border-[#e7bfc2] bg-white text-xs font-bold text-[#a50f16]" />
-          <Button
-            onClick={print}
-            disabled={!ready}
-            className="rounded-xl bg-[#151a20] text-white hover:bg-[#7f0d12]"
-          >
-            <Printer className="mr-2 h-4 w-4" /> Print sheet
+          <Button onClick={() => void printAll()} disabled={!selected.length || busy} className="rounded-xl bg-[#151a20] text-white hover:bg-[#7f0d12]">
+            <Printer className="mr-2 h-4 w-4" /> {busy ? "Preparing…" : "Print sheet"}
           </Button>
-          <Button
-            variant="outline"
-            onClick={downloadSheet}
-            disabled={!ready}
-            className="rounded-xl border-[#e7bfc2] bg-white text-xs font-bold text-[#a50f16]"
-          >
-            <Download className="mr-2 h-4 w-4" />{" "}
-            {sheet.isLoading ? "Preparing…" : "Download sheet"}
+          <Button variant="outline" onClick={() => void downloadAll()} disabled={!selected.length || busy} className="rounded-xl border-[#e7bfc2] bg-white text-xs font-bold text-[#a50f16]">
+            <Download className="mr-2 h-4 w-4" /> Download sheet
           </Button>
         </div>
       </div>
+
       <Card className="rounded-[22px] border-slate-200/80">
-        <CardHeader className="flex flex-row items-center justify-between px-6 pb-3 pt-6">
+        <CardHeader className="flex flex-col gap-3 px-6 pb-3 pt-6 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <CardTitle className="text-base font-black">
-              Choose assets
-            </CardTitle>
-            <p className="mt-1 text-xs text-slate-400">
-              {rows.length} QR identities available from the register
+            <CardTitle className="text-base font-black">Choose assets</CardTitle>
+            <p className="mt-1 text-xs text-slate-400" data-testid="chooser-summary">
+              {totalMatches ? `Showing ${(chooserPage - 1) * CHOOSER_PAGE_SIZE + 1}–${Math.min(chooserPage * CHOOSER_PAGE_SIZE, totalMatches)} of ${totalMatches.toLocaleString("en-IN")} assets` : assets.isLoading ? "Loading assets…" : "No matching assets"}
             </p>
           </div>
-          <Link href="/assets">
-            <Button
-              variant="ghost"
-              className="text-xs font-bold text-[#a50f16]"
-            >
-              Open registry
-            </Button>
-          </Link>
-        </CardHeader>
-        <CardContent className="grid gap-3 px-6 pb-6 sm:grid-cols-2 lg:grid-cols-3">
-          {rows.map(row => (
-            <button
-              type="button"
-              key={row.id}
-              onClick={() => toggle(row.id)}
-              className={`flex items-start gap-3 rounded-2xl border p-3 text-left transition ${selected.includes(row.id) ? "border-[#70c8c1] bg-[#fbf1f1]" : "border-slate-200 bg-white hover:border-[#e7bfc2]"}`}
-            >
-              <div
-                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${selected.includes(row.id) ? "border-[#c5161d] bg-[#c5161d] text-white" : "border-slate-300 text-transparent"}`}
-              >
-                <span className="text-xs">✓</span>
-              </div>
-              <div className="min-w-0">
-                <p className="truncate text-xs font-bold text-slate-800">
-                  {row.name}
-                </p>
-                <p className="mt-1 font-mono text-[10px] text-slate-400">
-                  {row.assetId}
-                </p>
-                <p className="mt-1 truncate text-[11px] text-slate-500">
-                  {row.locationName ?? "Unassigned"}
-                </p>
-              </div>
-            </button>
-          ))}
-          {!rows.length && (
-            <div className="sm:col-span-2 lg:col-span-3">
-              <EmptyState
-                icon={QrCode}
-                title="No QR identities available"
-                text="Register an asset first, then its persistent QR identity will appear here."
-              />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <Input aria-label="Search assets for labels" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search ID, name, serial…" className="h-9 w-56 rounded-xl pl-8 text-xs" />
             </div>
+            <Button variant="outline" size="sm" className="h-9 rounded-xl text-xs font-bold" disabled={!pageRowIds.length} onClick={() => pageAllSelected ? setSelected(current => current.filter(id => !pageRowIds.includes(id))) : addIds(pageRowIds)}>
+              {pageAllSelected ? "Unselect this page" : "Select this page"}
+            </Button>
+            <Button variant="ghost" size="sm" className="h-9 rounded-xl text-xs font-bold text-[#a50f16]" disabled={!selected.length} onClick={() => { setSelected([]); setLabelPage(1); }}>
+              Clear all
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4 px-6 pb-6">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {rows.map(row => {
+              const isSelected = selectedSet.has(row.id);
+              return (
+                <button type="button" key={row.id} onClick={() => toggle(row.id)} aria-pressed={isSelected} className={`flex items-start gap-3 rounded-2xl border p-3 text-left transition ${isSelected ? "border-[#70c8c1] bg-[#fbf1f1]" : "border-slate-200 bg-white hover:border-[#e7bfc2]"}`}>
+                  <div className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${isSelected ? "border-[#c5161d] bg-[#c5161d] text-white" : "border-slate-300 text-transparent"}`}>
+                    <span className="text-xs">✓</span>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-bold text-slate-800">{row.name}</p>
+                    <p className="mt-1 truncate font-mono text-[10px] text-slate-400">{row.assetId}</p>
+                    <p className="mt-1 truncate text-[11px] text-slate-500">{row.locationName ?? "Unassigned"}</p>
+                  </div>
+                </button>
+              );
+            })}
+            {!rows.length && !assets.isLoading && (
+              <div className="sm:col-span-2 lg:col-span-3">
+                <EmptyState icon={QrCode} title={query ? "No assets match your search" : "No QR identities available"} text={query ? "Try a different Asset ID, name or serial number." : "Register an asset first, then its persistent QR identity will appear here."} />
+              </div>
+            )}
+          </div>
+          {chooserPages > 1 && (
+            <PageNav label="Asset list" page={chooserPage} pages={chooserPages} onChange={setChooserPage} />
           )}
         </CardContent>
       </Card>
-      {sheet.isError && <p role="alert" className="text-sm text-red-700">Could not load labels. <Button variant="outline" onClick={() => sheet.refetch()}>Try again</Button></p>}
-      <div className="flex flex-wrap gap-4">
-        {sheet.data?.map(item => <div key={item.asset.id} className="max-w-full space-y-2 overflow-x-auto"><AssetQrLabel {...item} size={labelSize} />{item.qr?.qrDataUrl && <Button asChild variant="outline" className="rounded-xl"><a href={item.qr.qrDataUrl} download={`${item.asset.assetId}-qr.png`}>Download QR</a></Button>}</div>)}
-      </div>
+
+      {selected.length > 0 && (
+        <Card className="rounded-[22px] border-slate-200/80">
+          <CardHeader className="flex flex-col gap-3 px-6 pb-3 pt-6 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base font-black">Print preview</CardTitle>
+              <p className="mt-1 text-xs text-slate-400" data-testid="sheet-summary">
+                Page {currentPage} of {totalPages} · labels {firstOnPage}–{lastOnPage} of {selected.length} · {describePerPage(labelSize, layout.perPage)}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" className="h-9 rounded-xl text-xs font-bold" onClick={printPage} disabled={!pageReady || busy}>
+                <Printer className="mr-1.5 h-3.5 w-3.5" /> Print this page
+              </Button>
+              <Button variant="outline" size="sm" className="h-9 rounded-xl text-xs font-bold" onClick={downloadPage} disabled={!pageReady || busy}>
+                <Download className="mr-1.5 h-3.5 w-3.5" /> Download this page
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4 px-4 pb-6 sm:px-6">
+            {totalPages > 1 && <PageNav label="Label pages" page={currentPage} pages={totalPages} onChange={setLabelPage} />}
+            {sheet.isError && <p role="alert" className="text-sm text-red-700">Could not load labels. <Button variant="outline" size="sm" onClick={() => sheet.refetch()}>Try again</Button></p>}
+            {missingOnPage > 0 && <p role="alert" className="text-xs font-semibold text-[#a50f16]">{missingOnPage} selected {missingOnPage === 1 ? "asset no longer exists" : "assets no longer exist"} and will be skipped on this page.</p>}
+            {sheet.isLoading ? (
+              <p className="py-10 text-center text-xs text-slate-400">Loading page {currentPage}…</p>
+            ) : (
+              <div className="rounded-2xl bg-slate-100 p-3 sm:p-6">
+                <LabelSheetPreview records={pageRecords} size={labelSize} layout={layout} pageNumber={currentPage} totalPages={totalPages} totalLabels={selected.length} />
+              </div>
+            )}
+            {totalPages > 1 && <PageNav label="Label pages (bottom)" page={currentPage} pages={totalPages} onChange={setLabelPage} />}
+            {pageRecords.some(item => item.qr?.qrDataUrl) && (
+              <div className="flex flex-wrap gap-2" aria-label="QR images on this page">
+                {pageRecords.map(item => item.qr?.qrDataUrl ? (
+                  <Button key={item.asset.id} asChild variant="outline" size="sm" className="h-8 max-w-full rounded-lg text-[11px]">
+                    <a href={item.qr.qrDataUrl} download={`${item.asset.assetId}-qr.png`} title={`Download QR image for ${item.asset.assetId}`}><Download className="mr-1 h-3 w-3 shrink-0" /> <span className="min-w-0 truncate">{item.asset.assetId}</span>&nbsp;PNG</a>
+                  </Button>
+                ) : null)}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </ModuleShell>
+  );
+}
+
+/** Previous / page picker / next. Used for the asset list and the label pages. */
+function PageNav({ label, page, pages, onChange }: { label: string; page: number; pages: number; onChange: (page: number) => void }) {
+  return (
+    <nav aria-label={label} className="flex flex-wrap items-center justify-center gap-2">
+      <Button variant="outline" size="sm" className="h-8 rounded-lg text-xs" disabled={page <= 1} onClick={() => onChange(1)} aria-label={`${label}: first page`}>«</Button>
+      <Button variant="outline" size="sm" className="h-8 rounded-lg text-xs" disabled={page <= 1} onClick={() => onChange(page - 1)} aria-label={`${label}: previous page`}>‹ Prev</Button>
+      <select aria-label={`${label}: go to page`} className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold" value={page} onChange={event => onChange(Number(event.target.value))}>
+        {Array.from({ length: pages }, (_, index) => <option key={index + 1} value={index + 1}>Page {index + 1} of {pages}</option>)}
+      </select>
+      <Button variant="outline" size="sm" className="h-8 rounded-lg text-xs" disabled={page >= pages} onClick={() => onChange(page + 1)} aria-label={`${label}: next page`}>Next ›</Button>
+      <Button variant="outline" size="sm" className="h-8 rounded-lg text-xs" disabled={page >= pages} onClick={() => onChange(pages)} aria-label={`${label}: last page`}>»</Button>
+    </nav>
   );
 }
 
