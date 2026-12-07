@@ -8,6 +8,7 @@ const { state, query } = vi.hoisted(() => ({
   state: {
     rows: [] as Array<Record<string, unknown>>,
     lastListInput: undefined as unknown,
+    recordExport: vi.fn(() => Promise.resolve({ recorded: true })),
   },
   query: (data: unknown) => ({
     useQuery: () => ({ data, isLoading: false, isError: false }),
@@ -29,7 +30,11 @@ vi.mock("@/lib/trpc", () => ({
         },
       },
     },
-    useUtils: () => ({}),
+    useUtils: () => ({
+      client: {
+        securityAudit: { recordExport: { mutate: state.recordExport } },
+      },
+    }),
   },
 }));
 vi.mock("@/components/PhysicalVerificationPanel", () => ({
@@ -114,6 +119,12 @@ describe("Reports > Warranty report", () => {
     );
     expect(rows.slice(2).map(row => row[0])).toEqual(["AST-001", "AST-002"]);
     expect(toast.success).toHaveBeenCalledWith("2 warranty records exported");
+    // The download is recorded in the Security Audit Report.
+    expect(state.recordExport).toHaveBeenCalledWith({
+      report: "warranty_report_xlsx",
+      rowCount: 2,
+      filters: { status: "available" },
+    });
   });
 
   it("downloads nothing when no asset needs a warranty decision", () => {

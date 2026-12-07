@@ -25,6 +25,7 @@ import { QrExportButton } from "@/components/QrExportButton";
 import { formatINR, formatINRCompact, formatINRForExport } from "@/lib/currency";
 import { downloadMovementReportXlsx, type MovementRow } from "@/lib/movementReportXlsx";
 import { downloadWarrantyReportXlsx, needsWarrantyAttention } from "@/lib/warrantyReportXlsx";
+import { recordExport } from "@/lib/recordExport";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -712,11 +713,13 @@ export function ReportsPage() {
         return;
       }
       downloadMovementReportXlsx(fallbackRows);
+      recordExport(utils, "movement_report_xlsx", fallbackRows.length, { status: statusFilter, category: categoryFilter, source: "on-screen rows" });
       toast.success(`${fallbackRows.length} current asset states exported`);
     } catch (error) {
       const fallbackRows = movementRowsFromRegister();
       if (fallbackRows.length) {
         downloadMovementReportXlsx(fallbackRows);
+        recordExport(utils, "movement_report_xlsx", fallbackRows.length, { status: statusFilter, category: categoryFilter, source: "on-screen rows" });
         toast.success(`${fallbackRows.length} current asset states exported`);
         return;
       }
@@ -730,6 +733,7 @@ export function ReportsPage() {
       return;
     }
     downloadWarrantyReportXlsx(rows);
+    recordExport(utils, "warranty_report_xlsx", rows.length, { status: statusFilter, category: categoryFilter });
     toast.success(`${rows.length} warranty ${rows.length === 1 ? "record" : "records"} exported`);
   };
   const exportCsv = () => {
@@ -764,6 +768,7 @@ export function ReportsPage() {
       "asset-register.csv",
       "text/csv;charset=utf-8"
     );
+    recordExport(utils, "asset_register_csv", rows.length, { status: statusFilter, category: categoryFilter });
     toast.success("Asset register exported");
   };
   return (
@@ -847,6 +852,12 @@ export function ReportsPage() {
         icon={History}
         onClick={exportMovementReport}
       />
+          <ExportAction
+            title="Security audit report"
+            text="Who did what and when (admin only)"
+            icon={ShieldAlert}
+            href="/reports/security-audit"
+          />
           <ExportAction
             title="Warranty report"
             text="Coverage windows and attention queue"
