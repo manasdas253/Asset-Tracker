@@ -36,6 +36,7 @@ import {
   listActivityPage,
   getCurrentMovementReport,
   listAssets,
+  getRegisterFilterOptions,
   exportAssets,
   safeNumber,
 } from "./assetDb";
@@ -193,6 +194,8 @@ export const assetRouter = router({
     sortBy: z.enum(ASSET_SORT_FIELDS).default("updatedAt"),
     sortDir: z.enum(["asc", "desc"]).default("desc"),
   })).query(({ input }) => listAssets(input)),
+  /** Category, Department and Location values in use, for the Asset Register filters. */
+  registerFilters: adminProcedure.query(() => getRegisterFilterOptions()),
   byId: publicProcedure.input(z.object({ id: z.number().int().positive() })).query(({ input, ctx }) => authorizedAssetById(ctx, input.id)),
   addDocument: adminProcedure.input(z.object({ assetId: z.number().int().positive(), fileName: z.string().trim().min(1).max(220), fileUrl: z.string().url(), mimeType: z.string().max(120).optional(), sizeBytes: z.number().int().nonnegative().optional() })).mutation(async ({ input }) => { const db = await getDb(); if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." }); await db.insert(assetDocuments).values({ assetId: input.assetId, fileName: input.fileName, fileUrl: input.fileUrl, mimeType: input.mimeType, sizeBytes: input.sizeBytes }); await db.insert(assetEvents).values({ assetId: input.assetId, eventType: "document_added", title: "Document attached", description: `${input.fileName} was added to the asset record.`, actorName: "Workspace operator", occurredAt: new Date() }); await createAuditLog({ assetId: input.assetId, action: "document_added", entityType: "asset_document", actorName: "Workspace operator", afterData: { fileName: input.fileName, fileUrl: input.fileUrl } }); return getAssetById(input.assetId); }),
   publicByToken: publicProcedure.input(z.object({ token: z.string().trim().min(8).max(96) })).query(({ input, ctx }) => authorizedAssetByToken(ctx, input.token)),

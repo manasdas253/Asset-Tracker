@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_REGISTER_STATE, nextSort, pageWindow, parseRegisterState, serializeRegisterState } from "../shared/assetRegister";
+import { mergeFilterValues } from "../shared/assetRegister";
 
 describe("asset register URL state", () => {
   it("falls back to safe defaults for missing or invalid values", () => {
@@ -38,3 +39,13 @@ describe("sorting and paging helpers", () => {
     expect(pageWindow(202, 202)).toEqual([1, null, 201, 202]);
   });
 });
+
+describe("register filter values", () => {
+  it("merges asset values with the catalog: trimmed, no blanks, no case duplicates, sorted", () => {
+    expect(mergeFilterValues(["IT", " Finance ", null, "", "it", "Sales"], ["Finance", "HR", undefined])).toEqual(["Finance", "HR", "IT", "Sales"]);
+  });
+  it("orders numbers naturally", () => {
+    expect(mergeFilterValues(["Floor 10", "Floor 2", "Floor 1"])).toEqual(["Floor 1", "Floor 2", "Floor 10"]);
+  });
+});
+

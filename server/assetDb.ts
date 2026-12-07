@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, inArray, isNull, like, ne, or, sql, type SQL } from "drizzle-orm";
 import { MEDIA_PART_MIME } from "../shared/assetMedia";
 import type { AnyMySqlColumn } from "drizzle-orm/mysql-core";
-import type { AssetSortField, SortDirection } from "../shared/assetRegister";
+import { mergeFilterValues, type AssetSortField, type RegisterFilterOptions, type SortDirection } from "../shared/assetRegister";
 import { countStatusGroups, parseStatusFilter } from "../shared/assetStatusGroups";
 import { getDb } from "./db";
 import {
@@ -276,6 +276,26 @@ export async function getCatalog() {
     db.select().from(appSettings).orderBy(asc(appSettings.key)),
   ]);
   return { categories: categories, departments: departmentsRows, locations: locationsRows, employees: employeesRows, settings };
+}
+
+/** Choices for the Asset Register's Category, Department and Location filters. */
+export async function getRegisterFilterOptions(): Promise<RegisterFilterOptions> {
+  const db = await getDb();
+  if (!db) return { categories: [], departments: [], locations: [] };
+  const [used, catalog] = await Promise.all([
+    Promise.all([
+      db.selectDistinct({ value: assets.categoryName }).from(assets),
+      db.selectDistinct({ value: assets.departmentName }).from(assets),
+      db.selectDistinct({ value: assets.locationName }).from(assets),
+    ]),
+    getCatalog(),
+  ]);
+  const values = (rows: { value: string | null }[]) => rows.map(row => row.value);
+  return {
+    categories: mergeFilterValues(values(used[0]), catalog.categories.map(item => item.name)),
+    departments: mergeFilterValues(values(used[1]), catalog.departments.map(item => item.name)),
+    locations: mergeFilterValues(values(used[2]), catalog.locations.map(item => item.name)),
+  };
 }
 
 export const ACTIVITY_PAGE_SIZES = [10, 25, 50, 100] as const;
