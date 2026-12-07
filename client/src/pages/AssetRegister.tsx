@@ -126,7 +126,7 @@ export function AssetRegistry() {
     },
     { placeholderData: keepPreviousData },
   );
-  const catalog = trpc.asset.catalog.useQuery();
+  const filterValues = trpc.asset.registerFilters.useQuery();
 
   const rows: any[] = query.data?.rows ?? [];
   const total = query.data?.total ?? 0;
@@ -158,10 +158,13 @@ export function AssetRegistry() {
     update({ pageSize: size });
   };
 
-  const options = (items: { name: string }[] | undefined, allLabel: string): [string, string][] => [
-    ["all", allLabel],
-    ...(items ?? []).map(item => [item.name, item.name] as [string, string]),
-  ];
+  // Values the assets actually use (plus catalog entries). A value from a shared link that is no
+  // longer in use stays selectable, so the dropdown never shows blank.
+  const options = (values: string[] | undefined, current: string, allLabel: string): [string, string][] => {
+    const list = values ?? [];
+    const extra = current !== "all" && !list.some(value => value.toLocaleLowerCase() === current.toLocaleLowerCase()) ? [current] : [];
+    return [["all", allLabel], ...[...list, ...extra].map(value => [value, value] as [string, string])];
+  };
   const cellPad = density === "compact" ? "py-2" : "py-3.5";
 
   return (
@@ -210,9 +213,9 @@ export function AssetRegistry() {
             )}
           </div>
           <FilterSelect label="Status" value={state.status} onChange={value => update({ status: value })} options={statusFilterOptions} />
-          <FilterSelect label="Category" value={state.category} onChange={value => update({ category: value })} options={options(catalog.data?.categories, "All categories")} />
-          <FilterSelect label="Department" value={state.department} onChange={value => update({ department: value })} options={options(catalog.data?.departments, "All departments")} />
-          <FilterSelect label="Location" value={state.location} onChange={value => update({ location: value })} options={options(catalog.data?.locations, "All locations")} />
+          <FilterSelect label="Category" value={state.category} onChange={value => update({ category: value })} options={options(filterValues.data?.categories, state.category, "All categories")} />
+          <FilterSelect label="Department" value={state.department} onChange={value => update({ department: value })} options={options(filterValues.data?.departments, state.department, "All departments")} />
+          <FilterSelect label="Location" value={state.location} onChange={value => update({ location: value })} options={options(filterValues.data?.locations, state.location, "All locations")} />
           <Button variant="ghost" disabled={!activeFilterCount} className="h-10 rounded-xl text-xs font-bold text-slate-500" onClick={resetFilters}>
             <X className="mr-1.5 h-3.5 w-3.5" /> Reset{activeFilterCount ? ` (${activeFilterCount})` : ""}
           </Button>
