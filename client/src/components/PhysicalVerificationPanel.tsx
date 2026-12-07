@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { downloadPhysicalVerificationXlsx } from "@/lib/physicalVerificationXlsx";
+import { recordExport } from "@/lib/recordExport";
 import { PaginationBar, clampToPages, readPageSize, savePageSize, totalPages } from "@/components/PaginationBar";
 import {
   ArrowRight,
@@ -26,6 +27,7 @@ import { PhotoComparisonReview } from "@/components/PhotoComparisonReview";
 import "./AuditVerification.css";
 
 export function PhysicalVerificationPanel() {
+  const utils = trpc.useUtils();
   const report = trpc.asset.verification.report.useQuery(undefined, {
     refetchOnWindowFocus: true,
   });
@@ -257,12 +259,11 @@ export function PhysicalVerificationPanel() {
             variant="outline"
             className="av-export"
             disabled={report.isLoading || report.isError || !rows.length}
-            onClick={() =>
-              downloadPhysicalVerificationXlsx(
-                rows,
-                history ? "All cycles" : report.data!.cycle.name
-              )
-            }
+            onClick={() => {
+              const scope = history ? "All cycles" : report.data!.cycle.name;
+              downloadPhysicalVerificationXlsx(rows, scope);
+              recordExport(utils, "physical_verification_xlsx", rows.length, { scope });
+            }}
             aria-label="Download Physical Verification Report (.xlsx)"
           >
             <Download size={16} /> Export report{" "}
