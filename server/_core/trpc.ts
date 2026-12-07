@@ -2,6 +2,7 @@ import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from '@shared/const';
 import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import type { TrpcContext } from "./context";
+import { auditCall } from "../securityAudit";
 
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
@@ -12,7 +13,12 @@ const t = initTRPC.context<TrpcContext>().create({
 });
 
 export const router = t.router;
-export const publicProcedure = t.procedure;
+
+// Security Audit Report: every procedure passes through the recorder (it decides what is logged).
+const auditTrail = t.middleware(({ ctx, path, type, getRawInput, next }) =>
+  auditCall({ path, type, user: ctx.user ?? null, ip: ctx.req?.ip ?? null, getRawInput, next: () => next() })
+);
+export const publicProcedure = t.procedure.use(auditTrail);
 
 const requireUser = t.middleware(async opts => {
   const { ctx, next } = opts;
@@ -30,7 +36,7 @@ const requireUser = t.middleware(async opts => {
 });
 
 // A temporary-password session can only read its profile, change password, or log out.
-export const signedInProcedure = t.procedure.use(requireUser);
+export const signedInProcedure = publicProcedure.use(requireUser);
 export const protectedProcedure = signedInProcedure.use(async ({ ctx, next }) => {
   if (ctx.user.mustChangePassword) throw new TRPCError({ code: "FORBIDDEN", message: "Change your temporary password before continuing." });
   return next({ ctx });
