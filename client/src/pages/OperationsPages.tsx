@@ -748,10 +748,11 @@ export function ReportsPage() {
         .map(csvEscape)
         .join(",")
     );
+    // UTF-8 BOM so Excel reads the file as UTF-8 and shows ₹ instead of â‚¹.
     download(
-      [header.join(","), ...body].join("\n"),
+      `\uFEFF${[header.join(","), ...body].join("\n")}`,
       "asset-register.csv",
-      "text/csv"
+      "text/csv;charset=utf-8"
     );
     toast.success("Asset register exported");
   };
