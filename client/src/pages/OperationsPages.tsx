@@ -24,6 +24,7 @@ import { trpc } from "@/lib/trpc";
 import { QrExportButton } from "@/components/QrExportButton";
 import { formatINR, formatINRCompact, formatINRForExport } from "@/lib/currency";
 import { downloadMovementReportXlsx, type MovementRow } from "@/lib/movementReportXlsx";
+import { downloadWarrantyReportXlsx, needsWarrantyAttention } from "@/lib/warrantyReportXlsx";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -722,6 +723,15 @@ export function ReportsPage() {
       toast.error(error instanceof Error ? error.message : "Unable to generate the movement report");
     }
   };
+  const exportWarrantyReport = () => {
+    const rows = currentRegisterRows.filter(needsWarrantyAttention);
+    if (!rows.length) {
+      toast.error("No assets match the current report filters. No file was downloaded.");
+      return;
+    }
+    downloadWarrantyReportXlsx(rows);
+    toast.success(`${rows.length} warranty ${rows.length === 1 ? "record" : "records"} exported`);
+  };
   const exportCsv = () => {
     const rows = list.data?.rows ?? [];
     const header = [
@@ -841,7 +851,7 @@ export function ReportsPage() {
             title="Warranty report"
             text="Coverage windows and attention queue"
             icon={Wrench}
-            href="/maintenance"
+            onClick={exportWarrantyReport}
           />
         </CardContent>
       </Card>
