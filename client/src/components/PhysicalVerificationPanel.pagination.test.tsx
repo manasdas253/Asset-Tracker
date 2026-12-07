@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({ report: {} as any, export: vi.fn(), review: vi
 // New Photos & Documents components have their own tests.
 vi.mock("@/components/PhotoComparisonReview", () => ({ PhotoComparisonReview: () => null }));
 vi.mock("@/lib/trpc", () => ({
-  trpc: { asset: { verification: {
+  trpc: { useUtils: () => ({}), asset: { verification: {
     report: { useQuery: () => mocks.report },
     review: { useMutation: () => ({ mutate: mocks.review }) },
     startCycle: { useMutation: () => ({ mutate: mocks.cycle }) },

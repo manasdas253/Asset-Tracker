@@ -7,6 +7,7 @@ import { authAccounts, authSessions, employees, securityAuditLogs } from "../../
 import { COOKIE_NAME } from "../../shared/const";
 import { getDb } from "../db";
 import { getSessionCookieOptions } from "./cookies";
+import { markAuditWritten } from "./auditContext";
 
 export type SessionUser = {
   id: number; employeeId: string; employeeRecordId: number | null;
@@ -24,10 +25,25 @@ export async function requireDb() {
 }
 export type AuthDb = Awaited<ReturnType<typeof requireDb>>;
 export type AuthTransaction = Parameters<Parameters<AuthDb["transaction"]>[0]>[0];
-export type AuditInput = { accountId?: number; actor?: string; action: string; outcome: "success" | "denied"; assetId?: number; details?: Record<string, unknown> };
+export type AuditInput = {
+  accountId?: number; actor?: string; action: string; outcome: "success" | "denied" | "failed"; assetId?: number; details?: Record<string, unknown>;
+  /** The account, asset or other record the action touched. */
+  target?: { type: string; id?: string | number | null; label?: string | null };
+  /** Changed fields. Never pass password or token values. */
+  changes?: { field: string; before: string | null; after: string | null }[];
+};
 export async function securityAudit(input: AuditInput, req?: Pick<Request, "ip">, db?: Pick<AuthDb, "insert">) {
-  await (db ?? await requireDb()).insert(securityAuditLogs).values({ ...input, details: input.details ? JSON.stringify(input.details) : undefined, ipAddress: req?.ip?.slice(0, 64) });
+  const { target, changes, ...row } = input;
+  await (db ?? await requireDb()).insert(securityAuditLogs).values({
+    ...row,
+    targetType: target?.type ?? null, targetId: target?.id == null ? null : String(target.id).slice(0, 80), targetLabel: target?.label?.slice(0, 255) ?? null,
+    changes: changes?.length ? JSON.stringify(changes) : undefined,
+    details: input.details ? JSON.stringify(input.details) : undefined, ipAddress: req?.ip?.slice(0, 64),
+  });
+  markAuditWritten();
 }
+const accountLabel = (account: Pick<Account, "loginId" | "name">) => `${account.loginId} · ${account.name}`;
+export const accountTarget = (account: Pick<Account, "id" | "loginId" | "name">) => ({ type: "account", id: account.id, label: accountLabel(account) });
 export function requestSessionToken(req: Pick<Request, "headers">) {
   const value = parse(req.headers.cookie ?? "")[COOKIE_NAME];
   return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;

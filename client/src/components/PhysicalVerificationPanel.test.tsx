@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/components/PhotoComparisonReview", () => ({ PhotoComparisonReview: () => null }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    useUtils: () => ({}),
     asset: {
       verification: {
         report: { useQuery: () => mocks.report },

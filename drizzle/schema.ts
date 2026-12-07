@@ -60,12 +60,18 @@ export const securityAuditLogs = mysqlTable("security_audit_logs", {
   accountId: int("accountId"),
   actor: varchar("actor", { length: 80 }),
   action: varchar("action", { length: 80 }).notNull(),
-  outcome: mysqlEnum("outcome", ["success", "denied"]).notNull(),
+  outcome: mysqlEnum("outcome", ["success", "denied", "failed"]).notNull(),
   assetId: int("assetId"),
+  // The record the action touched, e.g. an asset, an account or a document.
+  targetType: varchar("targetType", { length: 40 }),
+  targetId: varchar("targetId", { length: 80 }),
+  targetLabel: varchar("targetLabel", { length: 255 }),
+  // JSON list of { field, before, after }. Sensitive fields are never stored.
+  changes: text("changes"),
   ipAddress: varchar("ipAddress", { length: 64 }),
   details: text("details"),
   occurredAt: timestamp("occurredAt").defaultNow().notNull(),
-}, table => ({ timeIdx: index("security_audit_time_idx").on(table.occurredAt), accountIdx: index("security_audit_account_idx").on(table.accountId) }));
+}, table => ({ timeIdx: index("security_audit_time_idx").on(table.occurredAt), accountIdx: index("security_audit_account_idx").on(table.accountId), actionIdx: index("security_audit_action_idx").on(table.action, table.occurredAt) }));
 
 export const authRateLimits = mysqlTable("auth_rate_limits", {
   bucketKey: varchar("bucketKey", { length: 64 }).primaryKey(),

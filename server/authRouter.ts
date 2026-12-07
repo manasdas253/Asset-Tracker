@@ -5,7 +5,7 @@ import { authAccounts, authRateLimits, authSessions, employees, assets, employee
 import { COOKIE_NAME } from "../shared/const";
 import { adminProcedure, publicProcedure, router, signedInProcedure } from "./_core/trpc";
 import { getSessionCookieOptions } from "./_core/cookies";
-import { digest, insertSession, requestSessionToken, requireDb, securityAudit, sessionUser, setSessionCookie } from "./_core/localAuth";
+import { accountTarget, digest, insertSession, requestSessionToken, requireDb, securityAudit, sessionUser, setSessionCookie } from "./_core/localAuth";
 import { DUMMY_HASH, generateTemporaryPassword, hashPassword, verifyPassword } from "./_core/passwords";
 
 const loginIdSchema = z.string().trim().min(1).max(80).transform(value => value.toUpperCase());
@@ -61,7 +61,7 @@ export const authRouter = router({
         if (!employee || employee.status !== "active") throw invalidLogin();
       }
       const session = await insertSession(tx, current);
-      await securityAudit({ accountId: account.id, actor: account.loginId, action: "login", outcome: "success" }, ctx.req, tx);
+      await securityAudit({ accountId: account.id, actor: account.loginId, action: "login", outcome: "success", target: accountTarget(account) }, ctx.req, tx);
       return session;
     }).catch(async error => { await securityAudit({ ...audit, accountId: account.id }, ctx.req); throw error; });
     setSessionCookie(ctx.req, ctx.res, session);
@@ -72,7 +72,7 @@ export const authRouter = router({
     if (token) {
       const db = await requireDb();
       await db.delete(authSessions).where(eq(authSessions.tokenHash, digest(token)));
-      await securityAudit({ accountId: ctx.user?.id, actor: ctx.user?.employeeId, action: "logout", outcome: "success" }, ctx.req);
+      await securityAudit({ accountId: ctx.user?.id, actor: ctx.user?.employeeId, action: "logout", outcome: "success", ...(ctx.user ? { target: { type: "account", id: ctx.user.id, label: `${ctx.user.employeeId} · ${ctx.user.name}` } } : {}) }, ctx.req);
     }
     ctx.res.clearCookie(COOKIE_NAME, getSessionCookieOptions(ctx.req));
     return { success: true } as const;
@@ -82,7 +82,7 @@ export const authRouter = router({
     const db = await requireDb();
     const [account] = await db.select().from(authAccounts).where(eq(authAccounts.id, ctx.user.id)).limit(1);
     if (!account || !await verifyPassword(input.currentPassword, account.passwordHash)) {
-      await securityAudit({ accountId: ctx.user.id, action: "password_change", outcome: "denied" }, ctx.req);
+      await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "password_change", outcome: "denied", details: { reason: "Current password was incorrect." } }, ctx.req);
       throw new TRPCError({ code: "BAD_REQUEST", message: "Current password is incorrect." });
     }
     if (input.currentPassword === input.newPassword) throw new TRPCError({ code: "BAD_REQUEST", message: "Choose a different password." });
@@ -94,7 +94,7 @@ export const authRouter = router({
       await tx.update(authAccounts).set({ passwordHash, passwordVersion: updated.passwordVersion, mustChangePassword: 0, temporaryPasswordExpiresAt: null }).where(eq(authAccounts.id, account.id));
       await tx.delete(authSessions).where(eq(authSessions.accountId, account.id));
       const session = await insertSession(tx, updated);
-      await securityAudit({ accountId: account.id, actor: account.loginId, action: "password_change", outcome: "success" }, ctx.req, tx);
+      await securityAudit({ accountId: account.id, actor: account.loginId, action: "password_change", outcome: "success", target: accountTarget(account), changes: [{ field: "Password", before: "[hidden]", after: "[changed]" }] }, ctx.req, tx);
       return session;
     });
     setSessionCookie(ctx.req, ctx.res, session);
@@ -116,7 +116,7 @@ export const authRouter = router({
         const employeeRecordId = existing?.id ?? Number((await tx.insert(employees).values({ employeeId: input.employeeId, name: input.name, email: input.email }))[0].insertId);
         const result = await tx.insert(authAccounts).values({ loginId: input.employeeId, employeeRecordId, name: existing?.name ?? input.name, email: existing?.email ?? input.email, role: "employee", passwordHash, temporaryPasswordExpiresAt: expiresAt, isActive: existing?.status === "inactive" ? 0 : 1 });
         const accountId = Number(result[0].insertId);
-        await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "employee_registered", outcome: "success", details: { targetAccountId: accountId, employeeId: input.employeeId } }, ctx.req, tx);
+        await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "employee_registered", outcome: "success", target: accountTarget({ id: accountId, loginId: input.employeeId, name: existing?.name ?? input.name }), changes: [{ field: "Account", before: null, after: "Created (employee, temporary password)" }], details: { targetAccountId: accountId, employeeId: input.employeeId } }, ctx.req, tx);
         return accountId;
       });
       return { accountId, employeeId: input.employeeId, temporaryPassword, expiresAt };
@@ -136,7 +136,7 @@ export const authRouter = router({
       if (!account || account.role !== "employee") throw new TRPCError({ code: "BAD_REQUEST", message: "Select an employee account." });
       await tx.update(authAccounts).set({ passwordHash, mustChangePassword: 1, temporaryPasswordExpiresAt: expiresAt, passwordVersion: account.passwordVersion + 1 }).where(eq(authAccounts.id, account.id));
       await tx.delete(authSessions).where(eq(authSessions.accountId, account.id));
-      await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "password_reset", outcome: "success", details: { targetAccountId: account.id } }, ctx.req, tx);
+      await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "password_reset", outcome: "success", target: accountTarget(account), changes: [{ field: "Password", before: "[hidden]", after: "[reset to temporary password]" }, { field: "Must change password", before: account.mustChangePassword ? "Yes" : "No", after: "Yes" }], details: { targetAccountId: account.id } }, ctx.req, tx);
     });
     return { temporaryPassword, expiresAt };
   }),
@@ -148,7 +148,7 @@ export const authRouter = router({
       await tx.update(authAccounts).set({ isActive: input.active ? 1 : 0, passwordVersion: account.passwordVersion + 1 }).where(eq(authAccounts.id, account.id));
       if (account.employeeRecordId) await tx.update(employees).set({ status: input.active ? "active" : "inactive" }).where(eq(employees.id, account.employeeRecordId));
       await tx.delete(authSessions).where(eq(authSessions.accountId, account.id));
-      await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "account_status_changed", outcome: "success", details: { targetAccountId: account.id, active: input.active } }, ctx.req, tx);
+      await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "account_status_changed", outcome: "success", target: accountTarget(account), changes: [{ field: "Active", before: account.isActive ? "Yes" : "No", after: input.active ? "Yes" : "No" }], details: { targetAccountId: account.id, active: input.active } }, ctx.req, tx);
     });
     return { success: true };
   }),
@@ -157,11 +157,12 @@ export const authRouter = router({
     const db = await requireDb();
     await db.transaction(async tx => {
       const [account] = await tx.select().from(authAccounts).where(eq(authAccounts.id, input.accountId)).limit(1);
-      const [asset] = await tx.select({ id: assets.id }).from(assets).where(eq(assets.id, input.assetId)).limit(1);
+      const [asset] = await tx.select({ id: assets.id, assetId: assets.assetId }).from(assets).where(eq(assets.id, input.assetId)).limit(1);
       if (!account || account.role !== "employee" || !asset) throw new TRPCError({ code: "BAD_REQUEST", message: "Select an employee and an existing asset." });
+      const [previous] = await tx.select({ id: employeeAssetPermissions.id }).from(employeeAssetPermissions).where(and(eq(employeeAssetPermissions.accountId, account.id), eq(employeeAssetPermissions.assetId, input.assetId))).limit(1);
       if (input.allowed) await tx.insert(employeeAssetPermissions).values({ accountId: account.id, assetId: input.assetId, grantedBy: ctx.user.id }).onDuplicateKeyUpdate({ set: { grantedBy: ctx.user.id } });
       else await tx.delete(employeeAssetPermissions).where(and(eq(employeeAssetPermissions.accountId, account.id), eq(employeeAssetPermissions.assetId, input.assetId)));
-      await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "asset_permission_changed", outcome: "success", assetId: input.assetId, details: { targetAccountId: account.id, allowed: input.allowed } }, ctx.req, tx);
+      await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "asset_permission_changed", outcome: "success", assetId: input.assetId, target: accountTarget(account), changes: [{ field: `Access to asset ${asset.assetId}`, before: previous ? "Granted" : "Not granted", after: input.allowed ? "Granted" : "Not granted" }], details: { targetAccountId: account.id, allowed: input.allowed } }, ctx.req, tx);
     });
     return { success: true };
   }),
