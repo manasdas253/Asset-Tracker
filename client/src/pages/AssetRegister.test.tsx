@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const listQuery = vi.fn();
@@ -10,7 +10,7 @@ vi.mock("@/lib/trpc", () => ({
   trpc: {
     asset: {
       list: { useQuery: (input: unknown) => { listQuery(input); return { isLoading: false, isFetching: false, data: { rows, total: 5035, page: 1, pageSize: 25 } }; } },
-      catalog: { useQuery: () => ({ data: { categories: [], departments: [], locations: [] } }) },
+      registerFilters: { useQuery: () => ({ data: { categories: ["Furniture", "IT Equipment"], departments: ["Finance", "IT"], locations: ["Hyderabad HQ", "Pune Office"] } }) },
     },
   },
 }));
@@ -80,5 +80,68 @@ describe("activity dates", () => {
     expect(formatActivity("2026-11-14T10:00:00", now)).not.toMatch(/2026/);
     expect(formatActivity("2025-11-14T10:00:00", now)).toMatch(/2025/);
     expect(formatActivity(null, now)).toBe("—");
+  });
+});
+
+describe("asset register filters", () => {
+  const optionsOf = (label: string) => Array.from((screen.getByLabelText(label) as HTMLSelectElement).options).map(option => option.textContent);
+  const choose = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  it("lists the department, location and category values the assets use", () => {
+    render(<AssetRegistry />);
+    expect(optionsOf("Category")).toEqual(["All categories", "Furniture", "IT Equipment"]);
+    expect(optionsOf("Department")).toEqual(["All departments", "Finance", "IT"]);
+    expect(optionsOf("Location")).toEqual(["All locations", "Hyderabad HQ", "Pune Office"]);
+  });
+
+  it.each([
+    ["Department", "department", "Finance"],
+    ["Location", "location", "Pune Office"],
+    ["Category", "category", "Furniture"],
+  ] as const)("filters by %s on its own", (label, key, value) => {
+    render(<AssetRegistry />);
+    choose(label, value);
+    const others = { status: "all", category: "all", department: "all", location: "all", [key]: value };
+    expect(lastInput()).toMatchObject({ ...others, page: 1 });
+    expect(lastInput().search).toBeUndefined();
+    expect(window.location.search).toContain(`${key}=${encodeURIComponent(value).replace(/%20/g, "+")}`);
+  });
+
+  it("combines department, location and category with status and search", () => {
+    vi.useFakeTimers();
+    try {
+      render(<AssetRegistry />);
+      choose("Status", "available");
+      choose("Department", "IT");
+      choose("Location", "Hyderabad HQ");
+      choose("Category", "IT Equipment");
+      fireEvent.change(screen.getByLabelText("Search the register"), { target: { value: "Laptop" } });
+      act(() => { vi.advanceTimersByTime(350); });
+      expect(lastInput()).toMatchObject({ search: "Laptop", status: "available", department: "IT", location: "Hyderabad HQ", category: "IT Equipment", page: 1 });
+      expect(screen.getByRole("button", { name: /Reset \(5\)/ })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Reset/ }));
+      act(() => { vi.advanceTimersByTime(350); });
+      expect(lastInput()).toMatchObject({ status: "all", department: "all", location: "all", category: "all", page: 1 });
+      expect(lastInput().search).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the Status filter working as before", () => {
+    window.history.replaceState({}, "", "/assets?status=checked_out");
+    render(<AssetRegistry />);
+    expect((screen.getByLabelText("Status") as HTMLSelectElement).value).toBe("checked_out");
+    expect(lastInput()).toMatchObject({ status: "checked_out", department: "all", location: "all", category: "all" });
+    choose("Status", "all");
+    expect(lastInput()).toMatchObject({ status: "all" });
+  });
+
+  it("restores filters from a shared link, even a value no asset uses any more", () => {
+    window.history.replaceState({}, "", "/assets?department=Retired+Dept&location=Pune+Office&status=available");
+    render(<AssetRegistry />);
+    expect((screen.getByLabelText("Department") as HTMLSelectElement).value).toBe("Retired Dept");
+    expect(optionsOf("Department")).toContain("Retired Dept");
+    expect(lastInput()).toMatchObject({ department: "Retired Dept", location: "Pune Office", status: "available" });
   });
 });

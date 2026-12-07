@@ -120,3 +120,19 @@ export function pageWindow(page: number, pageCount: number): (number | null)[] {
   });
   return result;
 }
+
+/**
+ * Filter choices for Category, Department and Location: every value the assets actually use, plus
+ * the catalog entries. Trimmed, blank values dropped, and de-duplicated without regard to case
+ * (the database compares them the same way), keeping the first spelling seen.
+ */
+export function mergeFilterValues(...lists: (readonly (string | null | undefined)[])[]): string[] {
+  const seen = new Map<string, string>();
+  for (const list of lists)
+    for (const raw of list) {
+      const value = raw?.trim();
+      if (value && !seen.has(value.toLocaleLowerCase())) seen.set(value.toLocaleLowerCase(), value);
+    }
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
+}
+export type RegisterFilterOptions = { categories: string[]; departments: string[]; locations: string[] };
