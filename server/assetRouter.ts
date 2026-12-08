@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import QRCode from "qrcode";
 import { nanoid } from "nanoid";
 import { z } from "zod";
-import { adminProcedure, publicProcedure, router } from "./_core/trpc";
+import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { listQrExportPage, qrExportInput } from "./qrExport";
 import {
   appSettings,
@@ -41,7 +41,7 @@ import {
   safeNumber,
 } from "./assetDb";
 import { getDb } from "./db";
-import { authorizedAssetById, authorizedAssetByToken } from "./assetAuthorization";
+import { authorizedAssetById, authorizedAssetByToken, employeeCanViewAssetSql } from "./assetAuthorization";
 import { checkPhotos, physicalVerificationRouter } from "./physicalVerification";
 import { assetMediaRouter, insertAssetPhoto, setReferencePhoto } from "./assetMedia";
 import { requireDb } from "./_core/localAuth";
@@ -196,6 +196,17 @@ export const assetRouter = router({
   })).query(({ input }) => listAssets(input)),
   /** Category, Department and Location values in use, for the Asset Register filters. */
   registerFilters: adminProcedure.query(() => getRegisterFilterOptions()),
+  /**
+   * Assets the signed-in user may view. Admins see every asset; employees see only assets granted
+   * individually or through a granted department or location (enforced in SQL, not in the browser).
+   */
+  accessible: protectedProcedure.input(z.object({
+    search: z.string().trim().max(200).optional(),
+    page: z.number().int().min(1).default(1),
+    pageSize: z.number().int().min(1).max(100).default(25),
+    sortBy: z.enum(ASSET_SORT_FIELDS).default("assetId"),
+    sortDir: z.enum(["asc", "desc"]).default("asc"),
+  }).default({ page: 1, pageSize: 25, sortBy: "assetId", sortDir: "asc" })).query(({ input, ctx }) => listAssets({ ...input, visibleTo: ctx.user.role === "admin" ? undefined : employeeCanViewAssetSql(ctx.user.id) })),
   byId: publicProcedure.input(z.object({ id: z.number().int().positive() })).query(({ input, ctx }) => authorizedAssetById(ctx, input.id)),
   addDocument: adminProcedure.input(z.object({ assetId: z.number().int().positive(), fileName: z.string().trim().min(1).max(220), fileUrl: z.string().url(), mimeType: z.string().max(120).optional(), sizeBytes: z.number().int().nonnegative().optional() })).mutation(async ({ input }) => { const db = await getDb(); if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." }); await db.insert(assetDocuments).values({ assetId: input.assetId, fileName: input.fileName, fileUrl: input.fileUrl, mimeType: input.mimeType, sizeBytes: input.sizeBytes }); await db.insert(assetEvents).values({ assetId: input.assetId, eventType: "document_added", title: "Document attached", description: `${input.fileName} was added to the asset record.`, actorName: "Workspace operator", occurredAt: new Date() }); await createAuditLog({ assetId: input.assetId, action: "document_added", entityType: "asset_document", actorName: "Workspace operator", afterData: { fileName: input.fileName, fileUrl: input.fileUrl } }); return getAssetById(input.assetId); }),
   publicByToken: publicProcedure.input(z.object({ token: z.string().trim().min(8).max(96) })).query(({ input, ctx }) => authorizedAssetByToken(ctx, input.token)),

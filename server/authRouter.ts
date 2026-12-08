@@ -1,7 +1,8 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { authAccounts, authRateLimits, authSessions, employees, assets, employeeAssetPermissions, securityAuditLogs } from "../drizzle/schema";
+import { authAccounts, authRateLimits, authSessions, employees, assets, employeeAssetPermissions, employeeAssetScopeGrants, securityAuditLogs } from "../drizzle/schema";
+import { getRegisterFilterOptions } from "./assetDb";
 import { COOKIE_NAME } from "../shared/const";
 import { adminProcedure, publicProcedure, router, signedInProcedure } from "./_core/trpc";
 import { getSessionCookieOptions } from "./_core/cookies";
@@ -164,6 +165,26 @@ export const authRouter = router({
       if (input.allowed) await tx.insert(employeeAssetPermissions).values({ accountId: account.id, assetId: input.assetId, grantedBy: ctx.user.id }).onDuplicateKeyUpdate({ set: { grantedBy: ctx.user.id } });
       else await tx.delete(employeeAssetPermissions).where(and(eq(employeeAssetPermissions.accountId, account.id), eq(employeeAssetPermissions.assetId, input.assetId)));
       await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "asset_permission_changed", outcome: "success", assetId: input.assetId, details: { targetAccountId: account.id, allowed: input.allowed } }, ctx.req, tx);
+    });
+    return { success: true };
+  }),
+  /** Department and location grants: read-only access to every asset in that department or location. */
+  scopeGrants: adminProcedure.input(accountIdSchema).query(async ({ input }) => (await requireDb()).select().from(employeeAssetScopeGrants).where(eq(employeeAssetScopeGrants.accountId, input.accountId)).orderBy(employeeAssetScopeGrants.scopeType, employeeAssetScopeGrants.scopeValue)),
+  setScopeGrant: adminProcedure.input(accountIdSchema.extend({ scopeType: z.enum(["department", "location"]), value: z.string().trim().min(1).max(160), allowed: z.boolean() })).mutation(async ({ input, ctx }) => {
+    const db = await requireDb();
+    // New grants must name a department or location the register knows; revoking accepts any stored value.
+    if (input.allowed) {
+      const options = await getRegisterFilterOptions();
+      const known = input.scopeType === "department" ? options.departments : options.locations;
+      if (!known.includes(input.value)) throw new TRPCError({ code: "BAD_REQUEST", message: `Select an existing ${input.scopeType}.` });
+    }
+    await db.transaction(async tx => {
+      const [account] = await tx.select().from(authAccounts).where(eq(authAccounts.id, input.accountId)).limit(1);
+      if (!account || account.role !== "employee") throw new TRPCError({ code: "BAD_REQUEST", message: "Select an employee account." });
+      const match = and(eq(employeeAssetScopeGrants.accountId, account.id), eq(employeeAssetScopeGrants.scopeType, input.scopeType), eq(employeeAssetScopeGrants.scopeValue, input.value));
+      if (input.allowed) await tx.insert(employeeAssetScopeGrants).values({ accountId: account.id, scopeType: input.scopeType, scopeValue: input.value, grantedBy: ctx.user.id }).onDuplicateKeyUpdate({ set: { grantedBy: ctx.user.id } });
+      else await tx.delete(employeeAssetScopeGrants).where(match);
+      await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "asset_scope_permission_changed", outcome: "success", details: { targetAccountId: account.id, scopeType: input.scopeType, value: input.value, allowed: input.allowed } }, ctx.req, tx);
     });
     return { success: true };
   }),
