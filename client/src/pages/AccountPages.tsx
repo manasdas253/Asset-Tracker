@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "sonner";
+import { Download } from "lucide-react";
+import { downloadSecurityAuditXlsx } from "@/lib/securityAuditExcelExport";
 
 export function PasswordForm({ required = false }: { required?: boolean }) {
   const [currentPassword, setCurrent] = useState("");
@@ -52,6 +54,14 @@ export function EmployeeAccountsPage() {
   const reset = trpc.auth.resetPassword.useMutation({ onSuccess: (result, input) => { setCredential({ ...result, employeeId: accounts.data?.find(account => account.id === input.accountId)?.employeeId ?? String(input.accountId) }); setSelectedId(input.accountId); refresh(); }, onError: error => toast.error(error.message) });
   const active = trpc.auth.setActive.useMutation({ onSuccess: refresh, onError: error => toast.error(error.message) });
   const permission = trpc.auth.setAssetPermission.useMutation({ onSuccess: refresh, onError: error => toast.error(error.message) });
+  const auditExport = trpc.auth.auditExport.useMutation({
+    onSuccess: rows => {
+      try { downloadSecurityAuditXlsx(rows); toast.success(`Exported ${rows.length.toLocaleString()} security audit ${rows.length === 1 ? "record" : "records"}.`); }
+      catch { toast.error("Could not create the Excel file."); }
+      void utils.auth.audit.invalidate();
+    },
+    onError: error => toast.error(error.message),
+  });
   const selected = accounts.data?.find(account => account.id === selectedId);
   return <div className="mx-auto max-w-6xl space-y-6"><div><p className="text-xs font-bold uppercase text-[#c5161d]">Administration</p><h1 className="text-2xl font-black">Employee access</h1></div>
     {credential && <Card className="border-amber-300"><CardContent className="space-y-3 p-5"><p className="font-bold">Temporary password for {credential.employeeId}</p><code className="block break-all rounded bg-slate-100 p-3 text-lg">{credential.temporaryPassword}</code><p className="text-sm">Share privately with this employee. Expires {new Date(credential.expiresAt).toLocaleString()}. They must change it at first login. It is shown only here.</p><Button variant="outline" onClick={() => setCredential(null)}>Dismiss password</Button></CardContent></Card>}
@@ -73,6 +83,6 @@ export function EmployeeAccountsPage() {
       {assets.data?.rows.map(asset => <label key={asset.id} className="flex items-center gap-3 rounded-xl border border-slate-200 p-3 text-sm"><input type="checkbox" disabled={permission.isPending || !grants.data || grants.isFetching} checked={Boolean(grants.data?.some(grant => grant.assetId === asset.id))} onChange={event => permission.mutate({ accountId: selectedId, assetId: asset.id, allowed: event.target.checked })} /><span><b>{asset.assetId}</b> · {asset.name}</span></label>)}
       <div className="flex gap-3"><Button variant="outline" disabled={assetPage <= 1} onClick={() => setAssetPage(assetPage - 1)}>Previous</Button><Button variant="outline" disabled={assetPage * 20 >= (assets.data?.total ?? 0)} onClick={() => setAssetPage(assetPage + 1)}>Next</Button></div>
     </CardContent></Card>}
-    <Card><CardHeader><CardTitle>Security audit (latest 100)</CardTitle></CardHeader><CardContent><div className="max-h-96 overflow-auto"><table className="w-full text-left text-sm"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Result</th><th>Details</th></tr></thead><tbody>{audit.data?.map(row => <tr className="border-t" key={row.id}><td className="p-2">{new Date(row.occurredAt).toLocaleString()}</td><td>{row.actor ?? row.accountId ?? "Anonymous"}</td><td>{row.action}</td><td>{row.outcome}</td><td className="max-w-xs break-words">{row.details}{row.assetId ? ` Asset #${row.assetId}` : ""}</td></tr>)}</tbody></table></div></CardContent></Card>
+    <Card><CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0"><CardTitle>Security audit (latest 100)</CardTitle><Button variant="outline" disabled={auditExport.isPending} onClick={() => auditExport.mutate()}><Download className="mr-2 h-4 w-4" aria-hidden="true" />{auditExport.isPending ? "Preparing Excel..." : "Download Excel"}</Button></CardHeader><CardContent><div className="max-h-96 overflow-auto"><table className="w-full text-left text-sm"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Result</th><th>Details</th></tr></thead><tbody>{audit.data?.map(row => <tr className="border-t" key={row.id}><td className="p-2">{new Date(row.occurredAt).toLocaleString()}</td><td>{row.actor ?? row.accountId ?? "Anonymous"}</td><td>{row.action}</td><td>{row.outcome}</td><td className="max-w-xs break-words">{row.details}{row.assetId ? ` Asset #${row.assetId}` : ""}</td></tr>)}</tbody></table></div></CardContent></Card>
   </div>;
 }
