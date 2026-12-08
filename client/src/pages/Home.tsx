@@ -238,7 +238,7 @@ export default function Home() {
         <MetricCard
           label="In use"
           value={kpis?.inUse ?? 0}
-          caption={`${kpis?.checkedOut ?? 0} checked out · ${kpis?.checkedOut ?? 0} assigned · ${activeRate}% utilization`}
+          caption={`${kpis?.checkedOut ?? 0} checked out· ${activeRate}% utilization`}
           icon={PackageCheck}
           accent="purple"
           href={`/assets?status=${groupFilterValue("in_use")}`}
