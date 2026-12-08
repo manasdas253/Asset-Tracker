@@ -53,6 +53,6 @@ export async function authorizedAssetById(ctx: TrpcContext, id: number) {
 }
 
 /** Same access rule as viewing the asset: admins, or employees granted this asset, its department or its location. */
-export async function authorizeAssetAccess(ctx: TrpcContext, assetId: number) {
+export async function authorizeAssetAccess(ctx: TrpcContext, assetId: number | undefined) {
   await authorize(ctx, assetId);
 }

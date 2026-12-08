@@ -14,6 +14,8 @@ vi.mock("./pages/LoginPage", () => ({ default: () => <div>Employee login form</d
 vi.mock("./pages/Home", () => ({ default: () => <div>Admin dashboard</div> }));
 vi.mock("./pages/AccountPages", () => ({ FirstPasswordPage: () => <div>Mandatory password change</div>, ProfilePage: () => <div>Employee profile</div>, EmployeeAccountsPage: () => <div>Account administration</div> }));
 vi.mock("./pages/EmployeeAssetsPage", () => ({ default: () => <div>Employee accessible asset list</div> }));
+vi.mock("./pages/PhysicalVerificationPage", () => ({ default: () => <div>Physical verification form</div> }));
+vi.mock("./pages/AssetPages", () => ({ AssetDetail: () => null, AssetEdit: () => null, AssetForm: () => null, AssetRegistry: () => null, PublicActionPage: () => <div>Admin QR action</div> }));
 vi.mock("./pages/PublicAssetStatusPage", () => ({ default: ({ byId }: any) => <div>{byId ? "Authorized direct asset view" : "Authorized QR view"}</div> }));
 vi.mock("./pages/OperationsPages", () => ({ ScanPage: () => <div>QR scanner</div>, AuditPage: () => null, ImportPage: () => null, LifecyclePage: () => null, MaintenancePage: () => null, NotificationsPage: () => null, QrLabelsPage: () => null, ReportsPage: () => null, SettingsPage: () => null, BulkOperationsPage: () => null }));
 afterEach(() => { cleanup(); mocks.user = null; });
@@ -43,10 +45,25 @@ describe("authentication route boundaries", () => {
     visit(path);
     expect(screen.getByText(text)).toBeTruthy();
   });
-  it("denies employee QR actions", () => {
+  it.each(["/asset/QR-EXISTING/checkout", "/asset/QR-EXISTING/report-damage"])("denies employee QR action %s", path => {
     mocks.user = { role: "employee", mustChangePassword: false };
-    visit("/asset/QR-EXISTING/checkout");
+    visit(path);
     expect(screen.getByRole("alert").textContent).toContain("Administrator access required");
+    expect(screen.queryByText("Admin QR action")).toBeNull();
+  });
+  it("opens physical verification for employees; the server decides asset access", () => {
+    mocks.user = { role: "employee", mustChangePassword: false };
+    visit("/asset/QR-EXISTING/verify");
+    expect(screen.getByText("Physical verification form")).toBeTruthy();
+  });
+  it("still requires sign-in and a password change before physical verification", () => {
+    visit("/asset/QR-EXISTING/verify");
+    expect(screen.getByText("Employee login form")).toBeTruthy();
+    cleanup();
+    mocks.user = { role: "employee", mustChangePassword: true };
+    visit("/asset/QR-EXISTING/verify");
+    expect(screen.getByText("Mandatory password change")).toBeTruthy();
+    expect(screen.queryByText("Physical verification form")).toBeNull();
   });
   it("keeps account administration available to Admin", () => {
     mocks.user = { role: "admin", mustChangePassword: false };
