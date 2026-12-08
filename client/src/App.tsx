@@ -11,6 +11,7 @@ import { BulkUploadPage } from "./pages/BulkUploadPage";
 import { AssetDetail, AssetEdit, AssetForm, AssetRegistry, PublicActionPage } from "./pages/AssetPages";
 import PhysicalVerificationPage from "./pages/PhysicalVerificationPage";
 import PublicAssetStatusPage from "./pages/PublicAssetStatusPage";
+import EmployeeAssetsPage from "./pages/EmployeeAssetsPage";
 import { AuditPage, ImportPage, LifecyclePage, MaintenancePage, NotificationsPage, QrLabelsPage, ReportsPage, ScanPage, SettingsPage, BulkOperationsPage } from "./pages/OperationsPages";
 import LoginPage from "./pages/LoginPage";
 import { useAuth } from "./_core/hooks/useAuth";
@@ -29,7 +30,7 @@ function AuthGate({ children, admin = false }: { children: React.ReactNode; admi
 function EmployeeAssetPage() { return <PublicAssetStatusPage byId />; }
 
 function EmployeeRouter() {
-  return <DashboardLayout><Switch><Route path="/scan" component={ScanPage} /><Route path="/profile" component={ProfilePage} /><Route path="/assets/:id" component={EmployeeAssetPage} /><Route path="/" component={ProfilePage} /><Route><div role="alert">You do not have permission to access this page.</div></Route></Switch></DashboardLayout>;
+  return <DashboardLayout><Switch><Route path="/scan" component={ScanPage} /><Route path="/profile" component={ProfilePage} /><Route path="/assets" component={EmployeeAssetsPage} /><Route path="/assets/:id" component={EmployeeAssetPage} /><Route path="/" component={ProfilePage} /><Route><div role="alert">You do not have permission to access this page.</div></Route></Switch></DashboardLayout>;
 }
 
 function InternalRouter() {
