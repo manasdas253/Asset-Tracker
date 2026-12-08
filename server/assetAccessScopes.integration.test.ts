@@ -9,7 +9,7 @@ import { and, eq } from "drizzle-orm";
 import { appRouter, type AppRouter } from "./routers";
 import { createContext } from "./_core/context";
 import { requestSecurity } from "./_core/requestSecurity";
-import { assets, authAccounts, authRateLimits, authSessions, departments, employeeAssetPermissions, employeeAssetScopeGrants, locations, qrCodes, securityAuditLogs } from "../drizzle/schema";
+import { assetDocuments, assetEvents, assets, auditLogs, authAccounts, authRateLimits, authSessions, departments, employeeAssetPermissions, employeeAssetScopeGrants, locations, notificationEvents, qrCodes, securityAuditLogs } from "../drizzle/schema";
 import { requireDb } from "./_core/localAuth";
 import { hashPassword } from "./_core/passwords";
 
@@ -26,6 +26,9 @@ const FIXTURES = [
   { assetId: "NULL-1", name: "Unassigned phone", departmentName: null, locationName: null, token: "QR-SCOPE-NULL-0001" },
 ] as const;
 type Code = (typeof FIXTURES)[number]["assetId"];
+const photo = { name: "proof.png", dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=" };
+// Verifier details are typed manually and need not match the signed-in account.
+const verification = (token: string, location: string) => ({ token, employeeName: "Manually Typed Verifier", employeeCode: "MANUAL-7", date: "2026-12-08", time: "10:15", location, condition: "good" as const, photos: [photo], remarks: "Seen in place" });
 
 describe.skipIf(!enabled)("employee asset access by individual, department and location grants (real Express/tRPC/MySQL)", () => {
   let db: Awaited<ReturnType<typeof requireDb>>;
@@ -84,7 +87,7 @@ describe.skipIf(!enabled)("employee asset access by individual, department and l
     endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/trpc`;
   }, 30_000);
   beforeEach(async () => {
-    for (const table of [authSessions, employeeAssetScopeGrants, employeeAssetPermissions, securityAuditLogs, authRateLimits]) await db.delete(table);
+    for (const table of [authSessions, employeeAssetScopeGrants, employeeAssetPermissions, securityAuditLogs, authRateLimits, assetEvents, auditLogs, notificationEvents, assetDocuments]) await db.delete(table);
     await db.delete(authAccounts);
     const passwordHash = await hashPassword(password);
     adminId = Number((await db.insert(authAccounts).values({ loginId: "ADMIN001", name: "Admin", role: "admin", passwordHash, mustChangePassword: 0 }))[0].insertId);
@@ -238,5 +241,122 @@ describe.skipIf(!enabled)("employee asset access by individual, department and l
     expect(await admin.auth.permissions.query({ accountId: employeeId })).toEqual(before);
     const employee = await signIn("EMP001");
     expect(await visibleCodes(employee)).toEqual(["DEP-1", "DEP-2", "IND-1"]);
+  });
+  describe("physical verification by granted employees", () => {
+    const verify = (client: Client, code: Code) => client.asset.verification.submit.mutate(verification(token(code), FIXTURES.find(item => item.assetId === code)!.locationName ?? "Somewhere"));
+    const verificationsFor = async (code: Code) => (await db.select().from(assetEvents).where(and(eq(assetEvents.assetId, ids[code]), eq(assetEvents.eventType, "physical_verification")))).length;
+    const forbidden = { data: { code: "FORBIDDEN" } };
+    async function expectBlocked(client: Client, code: Code) {
+      const before = { events: (await db.select().from(assetEvents)).length, documents: (await db.select().from(assetDocuments)).length, audits: (await db.select().from(auditLogs)).length };
+      await expect(verify(client, code)).rejects.toMatchObject(forbidden);
+      // Direct link: the verification page loads the asset by QR first, and that is refused too.
+      await expect(client.asset.publicByToken.query({ token: token(code) })).rejects.toMatchObject(forbidden);
+      // Nothing is written by a refused submission: no photo, event or audit row.
+      expect({ events: (await db.select().from(assetEvents)).length, documents: (await db.select().from(assetDocuments)).length, audits: (await db.select().from(auditLogs)).length }).toEqual(before);
+    }
+
+    it("lets an employee verify an individually granted asset, using the existing workflow and records", async () => {
+      const admin = await signIn("ADMIN001");
+      await admin.auth.setAssetPermission.mutate({ accountId: employeeId, assetId: ids["IND-1"], allowed: true });
+      const employee = await signIn("EMP001");
+      const assetBefore = await db.select().from(assets).where(eq(assets.id, ids["IND-1"]));
+      expect(await verify(employee, "IND-1")).toEqual({ id: expect.any(Number), status: "Verified" });
+      // Same immutable record, photo and audit entry the admin workflow writes; operational state untouched.
+      const row = (await admin.asset.verification.report.query()).rows.find(item => item.assetCode === "IND-1" && item.id);
+      expect(row).toMatchObject({ status: "Verified", employeeName: "Manually Typed Verifier", employeeCode: "MANUAL-7", location: "Pune Office", photos: [{ name: "proof.png" }] });
+      expect(await db.select().from(auditLogs).where(and(eq(auditLogs.assetId, ids["IND-1"]), eq(auditLogs.action, "physical_verification")))).toHaveLength(1);
+      expect(await db.select().from(assets).where(eq(assets.id, ids["IND-1"]))).toEqual(assetBefore);
+      // The submitting account is recorded, since the verifier name is typed manually.
+      const [audit] = await db.select().from(securityAuditLogs).where(and(eq(securityAuditLogs.action, "physical_verification"), eq(securityAuditLogs.outcome, "success")));
+      expect(audit).toMatchObject({ accountId: employeeId, assetId: ids["IND-1"] });
+      expect(JSON.parse(audit.details!)).toEqual({ verificationId: row!.id, status: "Verified" });
+      // Other grant routes are not implied by an individual grant.
+      await expectBlocked(employee, "DEP-1");
+      await expectBlocked(employee, "LOC-1");
+    });
+
+    it("lets an employee verify assets in a granted department, including case variants", async () => {
+      const admin = await signIn("ADMIN001");
+      await grantScope(admin, "department", "IT");
+      const employee = await signIn("EMP001");
+      expect((await verify(employee, "DEP-1")).status).toBe("Verified");
+      expect((await verify(employee, "DEP-2")).status).toBe("Verified");
+      for (const code of ["IND-1", "LOC-1", "NONE-1", "NULL-1"] as const) await expectBlocked(employee, code);
+    });
+
+    it("lets an employee verify assets at a granted location, and flags a location mismatch as before", async () => {
+      const admin = await signIn("ADMIN001");
+      await grantScope(admin, "location", "Chennai Plant");
+      const employee = await signIn("EMP001");
+      expect((await verify(employee, "LOC-1")).status).toBe("Verified");
+      expect((await employee.asset.verification.submit.mutate(verification(token("LOC-1"), "Somewhere else"))).status).toBe("Flagged");
+      expect(await db.select().from(notificationEvents).where(eq(notificationEvents.assetId, ids["LOC-1"]))).toHaveLength(1);
+      for (const code of ["IND-1", "DEP-1", "NONE-1", "NULL-1"] as const) await expectBlocked(employee, code);
+    });
+
+    it("blocks ungranted assets, unknown QR tokens, other employees, anonymous and temporary-password sessions", async () => {
+      const admin = await signIn("ADMIN001");
+      await admin.auth.setAssetPermission.mutate({ accountId: employeeId, assetId: ids["IND-1"], allowed: true });
+      await grantScope(admin, "department", "IT");
+      await grantScope(admin, "location", "Chennai Plant");
+      const employee = await signIn("EMP001");
+      for (const code of ["NONE-1", "NULL-1"] as const) await expectBlocked(employee, code);
+      // An unknown token is refused like an ungranted one, without revealing whether it exists.
+      await expect(employee.asset.verification.submit.mutate(verification("QR-DOES-NOT-EXIST-0001", "Store Room"))).rejects.toMatchObject(forbidden);
+      const other = await signIn("EMP002");
+      for (const code of ["IND-1", "DEP-1", "LOC-1"] as const) await expectBlocked(other, code);
+      await expect(verify(browser(), "IND-1")).rejects.toMatchObject({ data: { code: "UNAUTHORIZED" } });
+      await db.update(authAccounts).set({ mustChangePassword: 1, temporaryPasswordExpiresAt: new Date(Date.now() + 3_600_000) }).where(eq(authAccounts.id, otherEmployeeId));
+      await admin.auth.setAssetPermission.mutate({ accountId: otherEmployeeId, assetId: ids["IND-1"], allowed: true });
+      const temporary = await signIn("EMP002");
+      await expect(verify(temporary, "IND-1")).rejects.toMatchObject(forbidden);
+      for (const code of FIXTURES.map(item => item.assetId)) expect(await verificationsFor(code)).toBe(0);
+      const denials = await db.select().from(securityAuditLogs).where(and(eq(securityAuditLogs.action, "asset_access"), eq(securityAuditLogs.outcome, "denied"), eq(securityAuditLogs.accountId, employeeId)));
+      expect(denials.map(row => row.assetId)).toEqual(expect.arrayContaining([ids["NONE-1"], ids["NULL-1"], null]));
+    });
+
+    it("blocks verification immediately when each grant is revoked or the asset leaves the granted scope", async () => {
+      const admin = await signIn("ADMIN001");
+      await admin.auth.setAssetPermission.mutate({ accountId: employeeId, assetId: ids["IND-1"], allowed: true });
+      await grantScope(admin, "department", "IT");
+      await grantScope(admin, "location", "Chennai Plant");
+      const employee = await signIn("EMP001");
+      for (const code of ["IND-1", "DEP-1", "LOC-1"] as const) expect((await verify(employee, code)).status).toBe("Verified");
+
+      await admin.auth.setAssetPermission.mutate({ accountId: employeeId, assetId: ids["IND-1"], allowed: false });
+      await expectBlocked(employee, "IND-1");
+      await grantScope(admin, "department", "IT", false);
+      await expectBlocked(employee, "DEP-1");
+      await expectBlocked(employee, "DEP-2");
+      await db.update(assets).set({ locationName: "Pune Office" }).where(eq(assets.id, ids["LOC-1"]));
+      await expectBlocked(employee, "LOC-1");
+      await db.update(assets).set({ locationName: "Chennai Plant" }).where(eq(assets.id, ids["LOC-1"]));
+      expect((await verify(employee, "LOC-1")).status).toBe("Verified");
+      await grantScope(admin, "location", "Chennai Plant", false);
+      await expectBlocked(employee, "LOC-1");
+      expect([await verificationsFor("IND-1"), await verificationsFor("DEP-1"), await verificationsFor("LOC-1")]).toEqual([1, 1, 2]);
+    });
+
+    it("keeps verification administration, checkout, damage and editing admin-only, and admins can still verify anything", async () => {
+      const admin = await signIn("ADMIN001");
+      await grantScope(admin, "department", "IT");
+      const employee = await signIn("EMP001");
+      expect((await verify(employee, "DEP-1")).status).toBe("Verified");
+      const [event] = await db.select().from(assetEvents).where(eq(assetEvents.eventType, "physical_verification"));
+      await expect(employee.asset.verification.report.query()).rejects.toMatchObject(forbidden);
+      await expect(employee.asset.verification.summary.query({ assetId: ids["DEP-1"] })).rejects.toMatchObject(forbidden);
+      await expect(employee.asset.verification.startCycle.mutate({ name: "Employee cycle" })).rejects.toMatchObject(forbidden);
+      await expect(employee.asset.verification.review.mutate({ id: event.id, notes: "Looks fine" })).rejects.toMatchObject(forbidden);
+      await expect(employee.asset.verification.action.mutate({ token: token("DEP-1"), action: "checkout", employeeName: "E", employeeCode: "", purpose: "Use", expectedReturnDate: "2026-12-31", description: "", photos: [] })).rejects.toMatchObject(forbidden);
+      await expect(employee.asset.publicCheckout.mutate({ token: token("DEP-1"), employeeName: "Employee", purpose: "Use", expectedReturnDate: "2026-12-31" } as any)).rejects.toMatchObject(forbidden);
+      await expect(employee.asset.publicReportDamage.mutate({ token: token("DEP-1"), severity: "damaged", description: "Cracked screen", reportedBy: "Employee", photos: [photo] })).rejects.toMatchObject(forbidden);
+      await expect(employee.asset.update.mutate({ id: ids["DEP-1"], changes: { name: "Renamed" } })).rejects.toMatchObject(forbidden);
+      await expect(employee.asset.media.recordPhotoReview.mutate({ verificationId: event.id } as any)).rejects.toMatchObject(forbidden);
+      expect((await db.select().from(assets).where(eq(assets.id, ids["DEP-1"])))[0]).toMatchObject({ status: "available", name: "IT department laptop" });
+      // Admin verification is unchanged and needs no grant.
+      for (const code of ["NONE-1", "NULL-1"] as const) expect((await admin.asset.verification.submit.mutate(verification(token(code), "Store Room"))).status).toBe(code === "NONE-1" ? "Verified" : "Flagged");
+      await expect(admin.asset.verification.submit.mutate(verification("QR-DOES-NOT-EXIST-0001", "Store Room"))).rejects.toMatchObject({ data: { code: "NOT_FOUND" } });
+      expect(await db.select().from(securityAuditLogs).where(and(eq(securityAuditLogs.action, "physical_verification"), eq(securityAuditLogs.accountId, adminId)))).toEqual([]);
+    });
   });
 });

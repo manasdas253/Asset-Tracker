@@ -21,9 +21,13 @@ import {
   type VerificationRecord,
   type VerificationRow,
 } from "../shared/physicalVerification";
-import { adminProcedure, router } from "./_core/trpc";
+import { adminProcedure, protectedProcedure, router } from "./_core/trpc";
 import { photoDecisionLabel } from "../shared/assetMedia";
-import { requireDb } from "./_core/localAuth";
+import { requireDb, securityAudit } from "./_core/localAuth";
+import {
+  authorizeAssetAccess,
+  employeeCanViewAssetSql,
+} from "./assetAuthorization";
 
 const cycleKey = "physical_verification_cycle";
 async function currentCycle(
@@ -94,28 +98,62 @@ export const physicalVerificationRouter = router({
             .at(-1) ?? null,
       };
     }),
-  submit: adminProcedure
+  /**
+   * Admins can verify any asset. Employees can verify only assets they may view: granted
+   * individually, or through a granted department or location (the same rule as reading it).
+   */
+  submit: protectedProcedure
     .input(verificationInput)
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       checkPhotos(input.photos);
       const db = await requireDb();
-      return db.transaction(async tx => {
+      const employee = ctx.user.role !== "admin";
+      if (employee) {
+        // Same check, audit entry and FORBIDDEN response as opening the asset. An unknown or
+        // inactive QR is refused the same way, so employees cannot probe which tokens exist.
+        const [qr] = await db
+          .select({ assetId: qrCodes.assetId })
+          .from(qrCodes)
+          .where(and(eq(qrCodes.token, input.token), eq(qrCodes.isActive, 1)))
+          .limit(1);
+        await authorizeAssetAccess(ctx, qr?.assetId);
+      }
+      const denied = () =>
+        new TRPCError({
+          code: "FORBIDDEN",
+          message: "Asset access denied. Sign in with an authorized account.",
+        });
+      const transaction = db.transaction(async tx => {
         const [identity] = await tx
           .select()
           .from(qrCodes)
           .where(and(eq(qrCodes.token, input.token), eq(qrCodes.isActive, 1)))
           .limit(1);
-        if (!identity)
+        if (!identity) {
+          if (employee) throw denied();
           throw new TRPCError({
             code: "NOT_FOUND",
             message: "QR identity is invalid or inactive.",
           });
+        }
+        // Employees' grants are re-checked on the locked row, so access revoked (or the asset
+        // moved out of a granted scope) after the check above still blocks the save.
         const [asset] = await tx
           .select()
           .from(assets)
-          .where(eq(assets.id, identity.assetId))
+          .where(
+            employee
+              ? and(
+                  eq(assets.id, identity.assetId),
+                  employeeCanViewAssetSql(ctx.user.id)
+                )
+              : eq(assets.id, identity.assetId)
+          )
           .for("update");
-        if (!asset) throw new TRPCError({ code: "NOT_FOUND" });
+        if (!asset) {
+          if (employee) throw denied();
+          throw new TRPCError({ code: "NOT_FOUND" });
+        }
         const cycle = await currentCycle(tx);
         const photoIds: number[] = [];
         for (const photo of input.photos) {
@@ -168,8 +206,39 @@ export const physicalVerificationRouter = router({
             severity: "warning",
           });
         // Successful dates are derived from these append-only events; operational state is untouched.
-        return { id, status };
+        return { id, status, assetId: asset.id };
       });
+      const saved = await transaction.catch(async (error: unknown) => {
+        if (
+          employee &&
+          error instanceof TRPCError &&
+          error.code === "FORBIDDEN"
+        )
+          await securityAudit(
+            {
+              accountId: ctx.user.id,
+              actor: ctx.user.employeeId,
+              action: "physical_verification",
+              outcome: "denied",
+            },
+            ctx.req
+          );
+        throw error;
+      });
+      // Verifier name and ID are typed manually, so record which employee account submitted it.
+      if (employee)
+        await securityAudit(
+          {
+            accountId: ctx.user.id,
+            actor: ctx.user.employeeId,
+            action: "physical_verification",
+            outcome: "success",
+            assetId: saved.assetId,
+            details: { verificationId: saved.id, status: saved.status },
+          },
+          ctx.req
+        );
+      return { id: saved.id, status: saved.status };
     }),
   report: adminProcedure.query(async () => {
     const db = await requireDb();

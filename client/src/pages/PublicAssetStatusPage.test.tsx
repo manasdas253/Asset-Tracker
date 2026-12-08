@@ -36,6 +36,36 @@ describe("public scan view", () => {
     mocks.user.role = "admin";
   });
 
+  it("offers employees the verification action on an asset they can open, without admin actions", () => {
+    mocks.user.role = "employee";
+    mocks.query.mockReturnValue(result());
+    render(<PublicAssetStatusPage />);
+    expect(screen.getByRole("button", { name: "Verified" }).closest("a")?.getAttribute("href")).toBe("/asset/QR-PERMANENT/verify");
+    expect(screen.queryByRole("button", { name: "Check out" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Report damage" })).toBeNull();
+    mocks.user.role = "admin";
+  });
+
+  it("keeps the verification action for admins alongside checkout and damage", () => {
+    mocks.query.mockReturnValue(result());
+    render(<PublicAssetStatusPage />);
+    expect(screen.getByRole("button", { name: "Verified" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check out" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Report damage" })).toBeTruthy();
+  });
+
+  it("shows no verification action when the asset is denied or has no active QR", () => {
+    mocks.user.role = "employee";
+    mocks.query.mockReturnValue({ ...result(), isError: true });
+    const view = render(<PublicAssetStatusPage />);
+    expect(screen.queryByRole("button", { name: "Verified" })).toBeNull();
+    view.unmount();
+    mocks.query.mockReturnValue({ data: { asset, qr: undefined }, isLoading: false, isError: false });
+    render(<PublicAssetStatusPage />);
+    expect(screen.queryByRole("button", { name: "Verified" })).toBeNull();
+    mocks.user.role = "admin";
+  });
+
   it("shows the complete authorized product record", () => {
     mocks.query.mockReturnValue(result());
     render(<PublicAssetStatusPage />);
