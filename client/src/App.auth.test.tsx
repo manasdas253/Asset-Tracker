@@ -13,6 +13,7 @@ vi.mock("./components/ui/sonner", () => ({ Toaster: () => null }));
 vi.mock("./pages/LoginPage", () => ({ default: () => <div>Employee login form</div> }));
 vi.mock("./pages/Home", () => ({ default: () => <div>Admin dashboard</div> }));
 vi.mock("./pages/AccountPages", () => ({ FirstPasswordPage: () => <div>Mandatory password change</div>, ProfilePage: () => <div>Employee profile</div>, EmployeeAccountsPage: () => <div>Account administration</div> }));
+vi.mock("./pages/EmployeeAssetsPage", () => ({ default: () => <div>Employee accessible asset list</div> }));
 vi.mock("./pages/PublicAssetStatusPage", () => ({ default: ({ byId }: any) => <div>{byId ? "Authorized direct asset view" : "Authorized QR view"}</div> }));
 vi.mock("./pages/OperationsPages", () => ({ ScanPage: () => <div>QR scanner</div>, AuditPage: () => null, ImportPage: () => null, LifecyclePage: () => null, MaintenancePage: () => null, NotificationsPage: () => null, QrLabelsPage: () => null, ReportsPage: () => null, SettingsPage: () => null, BulkOperationsPage: () => null }));
 afterEach(() => { cleanup(); mocks.user = null; });
@@ -37,7 +38,7 @@ describe("authentication route boundaries", () => {
     visit(path);
     expect(screen.getByRole("alert").textContent).toContain("do not have permission");
   });
-  it.each([["/profile", "Employee profile"], ["/scan", "QR scanner"], ["/assets/1", "Authorized direct asset view"], ["/asset/QR-EXISTING", "Authorized QR view"]])("renders the employee surface at %s", (path, text) => {
+  it.each([["/profile", "Employee profile"], ["/scan", "QR scanner"], ["/assets", "Employee accessible asset list"], ["/assets/1", "Authorized direct asset view"], ["/asset/QR-EXISTING", "Authorized QR view"]])("renders the employee surface at %s", (path, text) => {
     mocks.user = { role: "employee", mustChangePassword: false };
     visit(path);
     expect(screen.getByText(text)).toBeTruthy();

@@ -1,9 +1,24 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, or, sql, type SQL } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { employeeAssetPermissions, qrCodes, assets } from "../drizzle/schema";
+import { employeeAssetPermissions, employeeAssetScopeGrants, qrCodes, assets } from "../drizzle/schema";
 import type { TrpcContext } from "./_core/context";
 import { digest, requireDb, securityAudit } from "./_core/localAuth";
 import { getAssetById, getAssetByToken } from "./assetDb";
+
+/**
+ * The single employee read rule, as SQL over `assets`: the asset is granted individually, or its
+ * department or location is granted. Used for direct links, QR links, media and the employee list,
+ * so every surface agrees and a revoked grant takes effect on the next request.
+ */
+export function employeeCanViewAssetSql(accountId: number): SQL {
+  const scope = (type: "department" | "location", column: typeof assets.departmentName | typeof assets.locationName) =>
+    sql`exists (select 1 from ${employeeAssetScopeGrants} where ${employeeAssetScopeGrants.accountId} = ${accountId} and ${employeeAssetScopeGrants.scopeType} = ${type} and ${employeeAssetScopeGrants.scopeValue} = ${column})`;
+  return or(
+    sql`exists (select 1 from ${employeeAssetPermissions} where ${employeeAssetPermissions.accountId} = ${accountId} and ${employeeAssetPermissions.assetId} = ${assets.id})`,
+    scope("department", assets.departmentName),
+    scope("location", assets.locationName),
+  )!;
+}
 
 async function authorize(ctx: TrpcContext, assetId?: number, token?: string) {
   const details = token ? { tokenDigest: digest(token) } : undefined;
@@ -11,8 +26,8 @@ async function authorize(ctx: TrpcContext, assetId?: number, token?: string) {
   let allowed = Boolean(ctx.user && !ctx.user.mustChangePassword && ctx.user.role === "admin");
   if (ctx.user && !ctx.user.mustChangePassword && ctx.user.role === "employee" && assetId) {
     const db = await requireDb();
-    const [grant] = await db.select({ id: employeeAssetPermissions.id }).from(employeeAssetPermissions).where(and(eq(employeeAssetPermissions.accountId, ctx.user.id), eq(employeeAssetPermissions.assetId, assetId))).limit(1);
-    allowed = Boolean(grant);
+    const [visible] = await db.select({ id: assets.id }).from(assets).where(and(eq(assets.id, assetId), employeeCanViewAssetSql(ctx.user.id))).limit(1);
+    allowed = Boolean(visible);
   }
   await securityAudit({ accountId: ctx.user?.id, actor: ctx.user?.employeeId, action: "asset_access", outcome: allowed ? "success" : "denied", assetId, details }, ctx.req);
   if (!allowed) throw new TRPCError({ code: ctx.user ? "FORBIDDEN" : "UNAUTHORIZED", message: ctx.user?.mustChangePassword ? "Change your temporary password before continuing." : "Asset access denied. Sign in with an authorized account." });
@@ -37,7 +52,7 @@ export async function authorizedAssetById(ctx: TrpcContext, id: number) {
   return { asset, qr, events: [], transactions: [], assignments: [], maintenance: [], audits: [], documents: [] };
 }
 
-/** Same access rule as viewing the asset: admins, or employees granted this asset. */
+/** Same access rule as viewing the asset: admins, or employees granted this asset, its department or its location. */
 export async function authorizeAssetAccess(ctx: TrpcContext, assetId: number) {
   await authorize(ctx, assetId);
 }

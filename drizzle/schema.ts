@@ -55,6 +55,19 @@ export const employeeAssetPermissions = mysqlTable("employee_asset_permissions",
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, table => ({ grantIdx: uniqueIndex("employee_asset_permission_idx").on(table.accountId, table.assetId) }));
 
+/**
+ * Read-only access to every asset in a department or location, matched against the asset's
+ * departmentName / locationName. Complements per-asset grants; grants no edit or admin rights.
+ */
+export const employeeAssetScopeGrants = mysqlTable("employee_asset_scope_grants", {
+  id: int("id").autoincrement().primaryKey(),
+  accountId: int("accountId").notNull().references(() => authAccounts.id),
+  scopeType: mysqlEnum("scopeType", ["department", "location"]).notNull(),
+  scopeValue: varchar("scopeValue", { length: 160 }).notNull(),
+  grantedBy: int("grantedBy").notNull().references(() => authAccounts.id),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => ({ scopeGrantIdx: uniqueIndex("employee_asset_scope_grant_idx").on(table.accountId, table.scopeType, table.scopeValue) }));
+
 export const securityAuditLogs = mysqlTable("security_audit_logs", {
   id: int("id").autoincrement().primaryKey(),
   accountId: int("accountId"),

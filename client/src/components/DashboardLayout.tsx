@@ -43,7 +43,7 @@ const workspaceNav = [
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
-  const visiblePrimary = isAdmin ? primaryNav : [{ label: "My profile", path: "/profile", icon: ShieldCheck }];
+  const visiblePrimary = isAdmin ? primaryNav : [{ label: "My assets", path: "/assets", icon: Boxes }, { label: "My profile", path: "/profile", icon: ShieldCheck }];
   const visibleWorkspace = isAdmin ? [...workspaceNav, { label: "Employee access", path: "/employees", icon: ShieldCheck }, { label: "My profile", path: "/profile", icon: ShieldCheck }] : [{ label: "Scan QR", path: "/scan", icon: ScanLine }];
   const [location, navigate] = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);

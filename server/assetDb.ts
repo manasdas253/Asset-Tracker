@@ -143,7 +143,7 @@ const SORT_COLUMNS = {
   updatedAt: assets.lastActivityAt,
 } satisfies Record<AssetSortField, AnyMySqlColumn>;
 
-export type ListAssetsInput = { search?: string; status?: string; category?: string; department?: string; location?: string; page: number; pageSize: number; sortBy?: AssetSortField; sortDir?: SortDirection };
+export type ListAssetsInput = { search?: string; status?: string; category?: string; department?: string; location?: string; page: number; pageSize: number; sortBy?: AssetSortField; sortDir?: SortDirection; visibleTo?: SQL };
 
 /**
  * One page of the asset register. Sorting, paging and counting run in MySQL,
@@ -164,6 +164,8 @@ export async function listAssets(input: ListAssetsInput) {
   if (input.category && input.category !== "all") filters.push(eq(assets.categoryName, input.category));
   if (input.department && input.department !== "all") filters.push(eq(assets.departmentName, input.department));
   if (input.location && input.location !== "all") filters.push(eq(assets.locationName, input.location));
+  // Access restriction for employee lists; applied in SQL so paging and totals only count visible assets.
+  if (input.visibleTo) filters.push(input.visibleTo);
   const where = filters.length ? and(...filters) : undefined;
   const column = SORT_COLUMNS[input.sortBy ?? "updatedAt"] ?? assets.lastActivityAt;
   const direction = input.sortDir === "asc" ? asc : desc;
