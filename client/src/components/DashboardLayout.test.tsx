@@ -31,11 +31,12 @@ afterEach(() => {
 });
 
 describe("DashboardLayout sidebar accessibility", () => {
-  it("limits employee navigation to profile and scanner", () => {
+  it("limits employee navigation to their assets, profile and scanner", () => {
     currentRole = "employee";
     render(<DashboardLayout><div>Employee content</div></DashboardLayout>);
     expect(screen.getByRole("link", { name: "My profile" }).getAttribute("href")).toBe("/profile");
     expect(screen.getByRole("link", { name: "Scan QR" }).getAttribute("href")).toBe("/scan");
+    expect(screen.getByRole("link", { name: "My assets" }).getAttribute("href")).toBe("/assets");
     for (const label of ["Overview", "Asset registry", "Add asset", "Reports", "Employee access"]) expect(screen.queryByRole("link", { name: label })).toBeNull();
     expect(screen.queryByRole("textbox", { name: /Search assets/ })).toBeNull();
   });
