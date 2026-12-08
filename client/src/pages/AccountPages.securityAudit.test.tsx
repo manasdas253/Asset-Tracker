@@ -20,13 +20,14 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/trpc", () => ({ trpc: {
   useUtils: () => ({ auth: { invalidate: vi.fn(), audit: { invalidate: mocks.invalidateAudit } } }),
-  asset: { list: { useQuery: () => ({ data: { rows: [], total: 0 } }) } },
+  asset: { list: { useQuery: () => ({ data: { rows: [], total: 0 } }) }, registerFilters: { useQuery: () => ({ data: { categories: [], departments: [], locations: [] } }) } },
   auth: {
     accounts: { useQuery: () => ({ data: [], isError: false }) },
     permissions: { useQuery: () => ({ data: [], isError: false, isFetching: false }) },
+    scopeGrants: { useQuery: () => ({ data: [], isError: false, isFetching: false }) },
     audit: { useQuery: (input: unknown) => { mocks.auditInput(input); return { data: mocks.auditRows }; } },
     auditExport: { useMutation: (options: typeof mocks.exportOptions) => { mocks.exportOptions = options; return { mutate: mocks.exportMutate, isPending: mocks.exportPending }; } },
-    registerEmployee: { useMutation: mocks.mutation }, resetPassword: { useMutation: mocks.mutation }, setActive: { useMutation: mocks.mutation }, setAssetPermission: { useMutation: mocks.mutation },
+    registerEmployee: { useMutation: mocks.mutation }, resetPassword: { useMutation: mocks.mutation }, setActive: { useMutation: mocks.mutation }, setAssetPermission: { useMutation: mocks.mutation }, setScopeGrant: { useMutation: mocks.mutation },
   },
 } }));
 vi.mock("@/lib/securityAuditExcelExport", () => ({ downloadSecurityAuditXlsx: mocks.download }));
