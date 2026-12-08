@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { createTRPCProxyClient, httpLink } from "@trpc/client";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import superjson from "superjson";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { appRouter, type AppRouter } from "./routers";
 import { createContext } from "./_core/context";
 import { requestSecurity } from "./_core/requestSecurity";
@@ -200,9 +200,51 @@ describe.skipIf(!enabled)("real Express/tRPC/MySQL authentication and authorizat
     for (const route of mutations) await expect((employee.client.asset as any)[route].mutate({})).rejects.toMatchObject({ data: { code: "FORBIDDEN" } });
     for (const route of ["registerEmployee", "resetPassword", "setActive", "setAssetPermission"]) await expect((employee.client.auth as any)[route].mutate({})).rejects.toMatchObject({ data: { code: "FORBIDDEN" } });
     for (const route of ["accounts", "permissions", "audit"]) await expect((employee.client.auth as any)[route].query({})).rejects.toMatchObject({ data: { code: "FORBIDDEN" } });
+    await expect(employee.client.auth.auditExport.mutate()).rejects.toMatchObject({ data: { code: "FORBIDDEN" } });
     const admin = await signIn("ADMIN001");
     expect((await admin.client.asset.byId.query({ id: otherAssetId }))?.asset.id).toBe(otherAssetId);
     expect((await admin.client.asset.list.query({ page: 1, pageSize: 8 })).total).toBe(2);
+  });
+
+  it("exports the full security audit to admins only, newest first, while the on-screen list stays at 100", async () => {
+    const seeded = Array.from({ length: 250 }, (_, index) => ({ accountId: adminId, actor: `SEED${String(index).padStart(3, "0")}`, action: index % 2 ? "asset_access" : "login", outcome: (index % 7 ? "success" : "denied") as "success" | "denied", assetId: index % 2 ? assetId : null, ipAddress: "10.1.2.3", details: JSON.stringify({ seq: index }), occurredAt: new Date(Date.UTC(2025, 0, 1, 0, index)) }));
+    await db.insert(securityAuditLogs).values(seeded);
+    // Inserted last (highest ID) but backdated: newest-first must follow time, not insert order.
+    await db.insert(securityAuditLogs).values({ actor: "BACKDATED", action: "login", outcome: "denied", occurredAt: new Date(Date.UTC(2024, 5, 1)) });
+    const anonymous = browser();
+    await expect(anonymous.client.auth.auditExport.mutate()).rejects.toMatchObject({ data: { code: "UNAUTHORIZED" } });
+    const employee = await signIn();
+    await expect(employee.client.auth.auditExport.mutate()).rejects.toMatchObject({ data: { code: "FORBIDDEN" } });
+    const admin = await signIn("ADMIN001");
+
+    const onScreen = await admin.client.auth.audit.query({ page: 1 });
+    expect(onScreen).toHaveLength(100);
+    const stored = await db.select().from(securityAuditLogs).orderBy(desc(securityAuditLogs.id));
+    expect(stored.length).toBeGreaterThan(250);
+    expect(onScreen.map(row => row.id)).toEqual(stored.slice(0, 100).map(row => row.id));
+
+    const exported = await admin.client.auth.auditExport.mutate();
+    expect(exported).toHaveLength(stored.length);
+    expect(new Set(exported.map(row => row.id))).toEqual(new Set(stored.map(row => row.id)));
+    for (let index = 1; index < exported.length; index++) {
+      const previous = exported[index - 1], current = exported[index];
+      const order = previous.occurredAt.getTime() - current.occurredAt.getTime() || previous.id - current.id;
+      expect(order).toBeGreaterThan(0);
+    }
+    // Records far older than the latest 100 are included, with every stored field.
+    const onScreenIds = new Set(onScreen.map(row => row.id));
+    expect(exported.filter(row => !onScreenIds.has(row.id)).length).toBe(stored.length - 100);
+    expect(exported.at(-1)?.actor).toBe("BACKDATED");
+    expect(exported.at(-2)).toMatchObject({ actor: "SEED000", action: "login", outcome: "denied", accountId: adminId, assetId: null, ipAddress: "10.1.2.3", details: JSON.stringify({ seq: 0 }) });
+    expect(Object.keys(exported[0]).sort()).toEqual(Object.keys(stored[0]).sort());
+
+    // The export is itself audited, and the latest-100 list keeps working afterwards.
+    const [exportEvent] = await db.select().from(securityAuditLogs).where(eq(securityAuditLogs.action, "security_audit_exported"));
+    expect(exportEvent).toMatchObject({ accountId: adminId, actor: "ADMIN001", outcome: "success", details: JSON.stringify({ records: stored.length }) });
+    const after = await admin.client.auth.audit.query({ page: 1 });
+    expect(after).toHaveLength(100);
+    expect(after[0].action).toBe("security_audit_exported");
+    expect(JSON.stringify(exported)).not.toContain(password);
   });
 
   it("limits repeated password guesses and rejects cross-origin login", async () => {

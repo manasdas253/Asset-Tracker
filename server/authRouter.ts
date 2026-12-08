@@ -13,6 +13,8 @@ const passwordSchema = z.string().min(12, "Use at least 12 characters.").max(128
 const accountIdSchema = z.object({ accountId: z.number().int().positive() });
 const invalidLogin = () => new TRPCError({ code: "UNAUTHORIZED", message: "Invalid Employee ID or password, or account unavailable." });
 let activePasswordChecks = 0;
+/** Excel allows 1,048,576 rows per sheet; the export uses two of them for its title and header. */
+export const SECURITY_AUDIT_EXPORT_MAX_ROWS = 1_048_574;
 
 // Persistent, atomic fixed windows cover both distributed account attacks and IP spraying.
 async function rateLimit(key: string, max: number) {
@@ -166,4 +168,14 @@ export const authRouter = router({
     return { success: true };
   }),
   audit: adminProcedure.input(z.object({ page: z.number().int().min(1).default(1) }).default({ page: 1 })).query(async ({ input }) => (await requireDb()).select().from(securityAuditLogs).orderBy(desc(securityAuditLogs.id)).limit(100).offset((input.page - 1) * 100)),
+  // Full export for the Excel download. Same admin-only access as `audit`, but every row, newest first.
+  // A mutation (not a query) because each export is itself recorded in the security audit.
+  auditExport: adminProcedure.mutation(async ({ ctx }) => {
+    const db = await requireDb();
+    const [{ total }] = await db.select({ total: sql<number>`count(*)` }).from(securityAuditLogs);
+    if (Number(total) > SECURITY_AUDIT_EXPORT_MAX_ROWS) throw new TRPCError({ code: "PAYLOAD_TOO_LARGE", message: `The security audit has ${Number(total).toLocaleString()} records, more than one Excel sheet can hold.` });
+    const rows = await db.select().from(securityAuditLogs).orderBy(desc(securityAuditLogs.occurredAt), desc(securityAuditLogs.id));
+    await securityAudit({ accountId: ctx.user.id, actor: ctx.user.employeeId, action: "security_audit_exported", outcome: "success", details: { records: rows.length } }, ctx.req);
+    return rows;
+  }),
 });
