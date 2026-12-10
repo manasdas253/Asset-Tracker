@@ -16,7 +16,8 @@
     "test:auth:integration": "node scripts/test-auth-integration.mjs",
     "test:media:integration": "node scripts/test-media-integration.mjs",
     "test:filters:integration": "node scripts/test-register-filters-integration.mjs",
-    "test:access:integration": "node scripts/test-access-scopes-integration.mjs"
+    "test:access:integration": "node scripts/test-access-scopes-integration.mjs",
+    "test:bulk:integration": "node scripts/test-bulk-sub-assets-integration.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.693.0",
