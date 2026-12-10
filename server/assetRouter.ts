@@ -48,7 +48,7 @@ import { requireDb } from "./_core/localAuth";
 import { verificationDate, photoSchema } from "../shared/physicalVerification";
 import { ASSET_SORT_FIELDS } from "../shared/assetRegister";
 import { assetPairKey, checkAssetHierarchy, duplicateInDatabaseMessage } from "../shared/assetHierarchy";
-import { BULK_COST_MESSAGES, CLEARABLE_TEXT_FIELDS, COST_ERROR, assertAssetValues, assetValueErrors, bulkCostError, costForDb, dateForDb } from "./assetValues";
+import { BULK_COST_MESSAGES, CLEARABLE_TEXT_FIELDS, COST_ERROR, assertAssetValues, assetValueErrors, bulkCostError, costForDb, dateForDb, purchaseCostError } from "./assetValues";
 
 const statuses = ["available", "assigned", "checked_out", "under_maintenance", "lost", "damaged", "retired", "disposed"] as const;
 const conditions = ["new", "good", "fair", "damaged", "critical"] as const;
@@ -144,12 +144,12 @@ function duplicatePairError(assetId: string, subAssetId: string | undefined) {
   return new TRPCError({ code: "CONFLICT", message: duplicateInDatabaseMessage(assetId, subAssetId) });
 }
 
-async function createAssetRecord(input: z.infer<typeof assetInput>, req: Parameters<typeof getPublicBaseUrl>[0], source = "Workspace operator", options: { subAssetRules?: boolean } = {}) {
+async function createAssetRecord(input: z.infer<typeof assetInput>, req: Parameters<typeof getPublicBaseUrl>[0], source = "Workspace operator", options: { subAssetRules?: boolean; requirePurchaseCost?: boolean } = {}) {
   const db = await getDb();
   if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." });
-  if (options.subAssetRules) {
-    // Bulk uploads: Purchase Cost is required and must be greater than ₹0.
-    const costError = bulkCostError(input.purchaseCost);
+  if (options.requirePurchaseCost) {
+    // Bulk uploads and Register an asset: Purchase Cost is required and must be greater than ₹0.
+    const costError = purchaseCostError(input.purchaseCost);
     if (costError) throw new TRPCError({ code: "BAD_REQUEST", message: costError });
   }
   assertAssetValues(input);
@@ -242,11 +242,14 @@ export const assetRouter = router({
   qrExport: adminProcedure.input(qrExportInput).query(({ input }) => listQrExportPage(input)),
   create: adminProcedure.input(assetInput.extend({ referencePhoto: photoSchema.optional() })).mutation(async ({ input, ctx }) => {
     const { referencePhoto, ...fields } = input;
+    // Register an asset: Purchase Cost is required and must be greater than ₹0 (same rule as bulk upload).
+    const costError = purchaseCostError(fields.purchaseCost);
+    if (costError) throw new TRPCError({ code: "BAD_REQUEST", message: costError });
     // Check the photo before saving anything, so a bad photo never leaves a half-registered asset.
     if (referencePhoto) checkPhotos([referencePhoto]);
     let created: Awaited<ReturnType<typeof createAssetRecord>>;
     try {
-      created = await createAssetRecord(fields, ctx.req);
+      created = await createAssetRecord(fields, ctx.req, "Workspace operator", { requirePurchaseCost: true });
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       const message = error instanceof Error && error.message.includes("Duplicate") ? "Asset ID or serial number already exists." : "Could not save the asset. Please review the fields and try again.";
@@ -299,7 +302,7 @@ export const assetRouter = router({
     let successfulRows = 0;
     for (const { row, rowNumber } of input.rows) {
       try {
-        await createAssetRecord(row, ctx.req, "Bulk upload", { subAssetRules: true });
+        await createAssetRecord(row, ctx.req, "Bulk upload", { subAssetRules: true, requirePurchaseCost: true });
         successfulRows += 1;
       } catch (error) {
         failures.push({ rowNumber, message: error instanceof Error ? error.message : "Could not create this asset row." });

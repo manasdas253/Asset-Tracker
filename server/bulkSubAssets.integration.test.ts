@@ -226,9 +226,16 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
       expect(await pairs()).not.toContain("NOCOL-1/");
     });
 
-    it("leaves manual registration unchanged: cost stays optional", async () => {
+    it("Register an asset enforces the same rule on the server before saving; editing stays unchanged", async () => {
       const caller = appRouter.createCaller(context);
-      await expect(caller.asset.create({ assetId: "MANUAL-1", name: "No cost" })).resolves.toMatchObject({ assetId: "MANUAL-1" });
+      for (const [assetId, purchaseCost, message] of [["MANUAL-0", undefined, REQUIRED], ["MANUAL-Z", "0", NOT_POSITIVE], ["MANUAL-N", "-500", NOT_POSITIVE], ["MANUAL-X", "abc", INVALID], ["MANUAL-R", "0.004", ROUNDS]] as const) {
+        await expect(caller.asset.create({ assetId, name: "Manual asset", purchaseCost })).rejects.toMatchObject({ code: "BAD_REQUEST", message });
+        expect(await pairs()).not.toContain(`${assetId}/`);
+      }
+      const created = await caller.asset.create({ assetId: "MANUAL-1", name: "Manual asset", purchaseCost: "18,000" });
+      expect(await costOf("MANUAL-1")).toBe("18000.00");
+      // Editing an existing asset keeps its old rules: the cost can still be cleared.
+      await caller.asset.update({ id: created.id, changes: { purchaseCost: "" } });
       expect(await costOf("MANUAL-1")).toBeNull();
     });
   });

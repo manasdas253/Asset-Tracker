@@ -1,20 +1,8 @@
 import { TRPCError } from "@trpc/server";
+import { parseCostInput } from "../shared/purchaseCost";
 
-/**
- * Purchase cost as typed by a user. Accepts plain numbers and Indian or
- * international grouping ("120000", "1,20,000", "₹ 1,20,000.50", "Rs. 500").
- * Blank means "no cost" (null). Anything else is rejected, never guessed.
- */
-export function parseCostInput(value: unknown): number | null | "invalid" {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : "invalid";
-  const text = String(value).trim();
-  if (!text) return null;
-  const cleaned = text.replace(/^(₹|rs\.?|inr)\s*/i, "").replace(/[\s,]/g, "");
-  if (!/^\d+(\.\d+)?$/.test(cleaned)) return "invalid";
-  const amount = Number(cleaned);
-  return Number.isFinite(amount) ? amount : "invalid";
-}
+// Cost parsing and the Purchase Cost rule live in shared/ so the browser uses the same code.
+export { BULK_COST_LABEL, BULK_COST_MESSAGES, bulkCostError, costForDb, parseCostInput, purchaseCostError } from "../shared/purchaseCost";
 
 /** A calendar date in YYYY-MM-DD form. Blank means "no date" (null). */
 export function parseDateInput(value: unknown): Date | null | "invalid" {
@@ -46,39 +34,6 @@ export function assetValueErrors(input: Record<string, unknown>): string[] {
 export function assertAssetValues(input: Record<string, unknown>) {
   const errors = assetValueErrors(input);
   if (errors.length) throw new TRPCError({ code: "BAD_REQUEST", message: errors.join(" ") });
-}
-
-/** Turns a validated cost into the decimal string stored in MySQL (or null). */
-export function costForDb(value: unknown): string | null {
-  const parsed = parseCostInput(value);
-  return parsed === null || parsed === "invalid" ? null : parsed.toFixed(2);
-}
-
-export const BULK_COST_LABEL = "Purchase Cost (INR ₹)";
-export const BULK_COST_MESSAGES = {
-  missingColumn: `The file must include a ${BULK_COST_LABEL} column.`,
-  required: `${BULK_COST_LABEL} is required.`,
-  notPositive: `${BULK_COST_LABEL} must be greater than ₹0.`,
-  roundsToZero: `${BULK_COST_LABEL} must be at least ₹0.01; this amount would be saved as ₹0.00.`,
-  invalid: `${BULK_COST_LABEL} must be a number greater than ₹0, e.g. 500 or 18,000.`,
-} as const;
-
-/**
- * Bulk uploads only (Excel, CSV and the CSV import page): Purchase Cost is required and must be
- * greater than ₹0 after rounding to the 2 decimal places stored in the database.
- * Returns the error message, or undefined when the cost is acceptable.
- */
-export function bulkCostError(value: unknown): string | undefined {
-  const parsed = parseCostInput(value);
-  if (parsed === null) return BULK_COST_MESSAGES.required;
-  if (parsed === "invalid") {
-    const text = typeof value === "number" ? String(value) : String(value).trim();
-    // Negative amounts (e.g. -500, ₹-500, (500)) get the "greater than ₹0" message, not a format one.
-    return /^\(.*\)$|^(₹|rs\.?|inr)?\s*-/i.test(text) ? BULK_COST_MESSAGES.notPositive : BULK_COST_MESSAGES.invalid;
-  }
-  if (parsed <= 0) return BULK_COST_MESSAGES.notPositive;
-  if (Number(costForDb(parsed)) <= 0) return BULK_COST_MESSAGES.roundsToZero;
-  return undefined;
 }
 
 export function dateForDb(value: unknown): Date | null {
