@@ -1,5 +1,5 @@
 import * as XLSX from "xlsx";
-import { checkAssetHierarchy, hierarchyMessages, isSubAssetRow, mainAssetsFirst } from "@shared/assetHierarchy";
+import { checkAssetHierarchy } from "@shared/assetHierarchy";
 
 /** Spreadsheet column label → asset field. Same fields as Register Asset. */
 export const BULK_FIELDS = [
@@ -10,9 +10,9 @@ export const BULK_FIELDS = [
 export const BULK_BATCH_SIZE = 500;
 
 export type BulkRow = Record<string, string>;
-export type BulkCheck = { rowNumber: number; valid: boolean; errors: string[]; needsMainFromUpload?: boolean };
-/** What the server needs to apply file-wide rules to one batch. */
-export type BulkBatchContext = { firstRowNumber: number; uploadMainAssetIds: string[] };
+export type BulkCheck = { rowNumber: number; valid: boolean; errors: string[] };
+/** Lets the server name the right spreadsheet row when a file is sent in batches. */
+export type BulkBatchContext = { firstRowNumber: number };
 
 const DATE_FIELDS = new Set<string>(["purchaseDate", "warrantyExpiryDate"]);
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -100,12 +100,12 @@ export function chunkRows<T>(items: T[], size = BULK_BATCH_SIZE): T[][] {
 }
 
 /**
- * Flags, anywhere in the file, a second main record for an Asset ID, a repeated
- * Asset ID + Sub Asset ID pair, and repeated serial numbers. Index = row index in `rows`.
+ * Flags, anywhere in the file, a repeated Asset ID + Sub Asset ID combination (a blank Sub
+ * Asset ID counts as one) and repeated serial numbers. Index = row index in `rows`.
  */
 export function findFileDuplicates(rows: BulkRow[]): Map<number, string[]> {
   const seenSerials = new Set<string>();
-  const problems = new Map<number, string[]>(checkAssetHierarchy(rows, { checkParents: false }).errors);
+  const problems = new Map<number, string[]>(checkAssetHierarchy(rows));
   rows.forEach((row, index) => {
     const serial = row.serialNumber?.trim().toLowerCase();
     if (serial && seenSerials.has(serial)) problems.set(index, [...(problems.get(index) ?? []), "Serial number is duplicated."]);
@@ -114,15 +114,6 @@ export function findFileDuplicates(rows: BulkRow[]): Map<number, string[]> {
   return problems;
 }
 
-/** Main Asset IDs (rows with a blank Sub Asset ID) anywhere in the file. */
-export function uploadMainAssetIds(rows: BulkRow[]): string[] {
-  return Array.from(new Set(rows.filter(row => row.assetId?.trim() && !isSubAssetRow(row)).map(row => row.assetId!.trim())));
-}
-
-/** Import order: main assets first, so sub-assets listed above their parent still find it. */
-export function orderForImport<T extends { row: BulkRow }>(items: T[]): T[] {
-  return mainAssetsFirst(items, item => item.row);
-}
 
 /**
  * Validates every row in batches the server accepts, then adds duplicates that
@@ -130,28 +121,18 @@ export function orderForImport<T extends { row: BulkRow }>(items: T[]): T[] {
  */
 export async function validateInBatches(rows: BulkRow[], validateBatch: (batch: BulkRow[], context: BulkBatchContext) => Promise<BulkCheck[]>): Promise<BulkCheck[]> {
   const checks: BulkCheck[] = [];
-  const mainIds = uploadMainAssetIds(rows);
   for (const batch of chunkRows(rows)) {
     const offset = checks.length;
-    const result = await validateBatch(batch, { firstRowNumber: offset + 2, uploadMainAssetIds: mainIds });
+    const result = await validateBatch(batch, { firstRowNumber: offset + 2 });
     batch.forEach((_, index) => {
       const check = result[index] ?? { valid: false, errors: ["Row was not validated."] };
-      checks.push({ rowNumber: offset + index + 2, valid: check.valid, errors: [...check.errors], needsMainFromUpload: check.needsMainFromUpload });
+      checks.push({ rowNumber: offset + index + 2, valid: check.valid, errors: [...check.errors] });
     });
   }
   findFileDuplicates(rows).forEach((errors, index) => {
     const check = checks[index];
     const merged = Array.from(new Set([...check.errors, ...errors]));
     checks[index] = { ...check, valid: false, errors: merged };
-  });
-  // A sub-asset whose main asset comes only from this file can be imported only if that main row is valid.
-  checks.forEach((check, index) => {
-    if (!check.needsMainFromUpload || !check.valid) return;
-    const assetId = rows[index].assetId!.trim();
-    const mainIndexes = rows.flatMap((row, candidate) => !isSubAssetRow(row) && row.assetId?.trim().toLowerCase() === assetId.toLowerCase() ? [candidate] : []);
-    if (mainIndexes.some(candidate => checks[candidate].valid)) return;
-    const message = mainIndexes.length ? hierarchyMessages.mainRowInvalid(assetId, checks[mainIndexes[0]].rowNumber) : hierarchyMessages.missingMain(assetId);
-    checks[index] = { ...check, valid: false, errors: [...check.errors, message] };
   });
   return checks;
 }
