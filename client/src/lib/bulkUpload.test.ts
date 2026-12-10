@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
-import { BULK_BATCH_SIZE, excelSerialToIso, findFileDuplicates, importInBatches, normalizeSheetDate, readBulkSheet, validateInBatches, type BulkRow } from "./bulkUpload";
+import { BULK_BATCH_SIZE, excelSerialToIso, findFileDuplicates, importInBatches, normalizeSheetDate, orderForImport, readBulkSheet, uploadMainAssetIds, validateInBatches, type BulkRow } from "./bulkUpload";
+import { checkAssetHierarchy } from "@shared/assetHierarchy";
 
 // Reproduce the timezone of the users who hit the off-by-one-day bug.
 process.env.TZ = "Asia/Kolkata";
@@ -96,15 +97,16 @@ describe("bulk upload batching", () => {
   it("flags duplicate IDs and serials that sit in different batches", async () => {
     const withDuplicate = rows.map((row, index) => index === BULK_BATCH_SIZE + 3 ? { ...row, assetId: "id-0", serialNumber: "S-1" } : index === 1 ? { ...row, serialNumber: "s-1" } : row);
     const checks = await validateInBatches(withDuplicate, async batch => batch.map(() => ({ rowNumber: 0, valid: true, errors: [] })));
-    expect(checks[BULK_BATCH_SIZE + 3]).toEqual({ rowNumber: BULK_BATCH_SIZE + 5, valid: false, errors: ["Asset ID is duplicated.", "Serial number is duplicated."] });
+    expect(checks[BULK_BATCH_SIZE + 3]).toMatchObject({ rowNumber: BULK_BATCH_SIZE + 5, valid: false, errors: ['Asset ID "id-0" already has a main asset record in row 2.', "Serial number is duplicated."] });
     expect(checks[0].valid).toBe(true);
     expect([...findFileDuplicates(withDuplicate).keys()]).toEqual([BULK_BATCH_SIZE + 3]);
   });
 
   it("does not repeat a duplicate message the server already gave", async () => {
     const pair = [{ name: "A", assetId: "X" }, { name: "B", assetId: "x" }];
-    const checks = await validateInBatches(pair, async () => [{ rowNumber: 2, valid: true, errors: [] }, { rowNumber: 3, valid: false, errors: ["Asset ID is duplicated."] }]);
-    expect(checks[1].errors).toEqual(["Asset ID is duplicated."]);
+    const message = 'Asset ID "x" already has a main asset record in row 2.';
+    const checks = await validateInBatches(pair, async () => [{ rowNumber: 2, valid: true, errors: [] }, { rowNumber: 3, valid: false, errors: [message] }]);
+    expect(checks[1].errors).toEqual([message]);
   });
 
   it("imports in batches and reports unsent rows if a batch request fails", async () => {
@@ -119,5 +121,56 @@ describe("bulk upload batching", () => {
     expect(stopped.successfulRows).toBe(BULK_BATCH_SIZE - 1);
     expect(stopped.failures).toHaveLength(1 + 25);
     expect(stopped.failures[1].message).toContain("Not imported: Network error.");
+  });
+});
+
+describe("main assets and sub-assets", () => {
+  const existing = [{ assetId: "DB-1", subAssetId: null }, { assetId: "DB-1", subAssetId: "S-1" }];
+  const rows: BulkRow[] = [
+    { name: "Chair", assetId: "CHAIR-001" },
+    { name: "Engine", assetId: "RIG-001", subAssetId: "ENGINE-01" },
+    { name: "Pump", assetId: "RIG-001", subAssetId: "PUMP-01" },
+    { name: "Rig", assetId: "RIG-001" },
+    { name: "Ghost", assetId: "GHOST", subAssetId: "P" },
+    { name: "Rig again", assetId: "RIG-001", subAssetId: " " },
+    { name: "Pump again", assetId: "rig-001", subAssetId: "PUMP-01" },
+    { name: "DB main", assetId: "DB-1" },
+    { name: "DB pair", assetId: "DB-1", subAssetId: "s-1" },
+    { name: "DB new sub", assetId: "DB-1", subAssetId: "S-2" },
+  ];
+
+  it("applies the main / sub-asset rules with spreadsheet row numbers", () => {
+    const { errors, needsMainFromUpload } = checkAssetHierarchy(rows, { existing });
+    expect([...errors.keys()]).toEqual([4, 5, 6, 7, 8]);
+    expect(errors.get(4)![0]).toContain('Main asset "GHOST" was not found.');
+    expect(errors.get(5)).toEqual(['Asset ID "RIG-001" already has a main asset record in row 5.']);
+    expect(errors.get(6)).toEqual(['Sub Asset ID "PUMP-01" under Asset ID "rig-001" is already in row 4.']);
+    expect(errors.get(7)).toEqual(['Asset ID "DB-1" already has a main asset record in the database.']);
+    expect(errors.get(8)).toEqual(['Sub Asset ID "s-1" already exists under Asset ID "DB-1" in the database.']);
+    expect([...needsMainFromUpload]).toEqual([1, 2, 6]);
+  });
+
+  it("counts a main asset that is only in another batch, using the batch's own row numbers", () => {
+    const { errors, needsMainFromUpload } = checkAssetHierarchy([{ assetId: "RIG-9", subAssetId: "A" }, { assetId: "RIG-9", subAssetId: "A" }], { uploadMainAssetIds: ["rig-9"], firstRowNumber: 502 });
+    expect(errors.get(1)).toEqual(['Sub Asset ID "A" under Asset ID "RIG-9" is already in row 502.']);
+    expect(needsMainFromUpload.has(0)).toBe(true);
+  });
+
+  it("sends the file's main Asset IDs with each batch and blocks sub-assets of an invalid main row", async () => {
+    const file: BulkRow[] = [{ name: "Kid", assetId: "BAD", subAssetId: "K" }, { name: "Bad main", assetId: "BAD" }];
+    const contexts: unknown[] = [];
+    const checks = await validateInBatches(file, async (batch, context) => { contexts.push(context); return [{ rowNumber: 2, valid: true, errors: [], needsMainFromUpload: true }, { rowNumber: 3, valid: false, errors: ["purchaseDate: invalid"] }]; });
+    expect(contexts).toEqual([{ firstRowNumber: 2, uploadMainAssetIds: ["BAD"] }]);
+    expect(checks[0]).toMatchObject({ valid: false, errors: ['Main asset "BAD" (row 3) has errors, so this sub-asset cannot be imported.'] });
+    expect(uploadMainAssetIds(rows)).toEqual(["CHAIR-001", "RIG-001", "DB-1"]);
+  });
+
+  it("imports main assets before sub-assets and keeps file order otherwise", () => {
+    const items = rows.slice(0, 4).map((row, index) => ({ row, rowNumber: index + 2 }));
+    expect(orderForImport(items).map(item => item.rowNumber)).toEqual([2, 5, 3, 4]);
+  });
+
+  it("allows a standalone main asset and several sub-assets under one Asset ID in the file check", () => {
+    expect(findFileDuplicates(rows.slice(0, 4)).size).toBe(0);
   });
 });
