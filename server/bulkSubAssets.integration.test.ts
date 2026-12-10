@@ -9,7 +9,7 @@ import { BULK_BATCH_SIZE, importInBatches, missingBulkColumns, readBulkSheet, va
 
 const context: TrpcContext = { user: { id: 1, employeeId: "ADMIN-B", name: "Bulk Admin", employeeRecordId: null, mustChangePassword: false, role: "admin", email: null }, req: { headers: {} } as TrpcContext["req"], res: {} as TrpcContext["res"] };
 const COST = "Purchase cost (INR ₹)";
-const HEADER = ["Asset name", "Asset ID", "Sub Asset ID", "Purchase date", COST];
+const HEADER = ["Asset name", "Asset ID", "Sub Asset ID", "Purchase date", COST, "Location"];
 type Sheet = (string | number)[][];
 
 const csvCell = (value: string | number) => /[",\n]/.test(String(value)) ? `"${String(value).replaceAll('"', '""')}"` : String(value);
@@ -23,8 +23,14 @@ function xlsxFile(rows: Sheet, formats: Record<string, string> = {}) {
   return XLSX.write(book, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
 }
 const fileFor = (format: "xlsx" | "csv", rows: Sheet, formats?: Record<string, string>) => format === "xlsx" ? xlsxFile(rows, formats) : csvFile(rows);
-/** Rows without an explicit cost get a valid ₹500 so non-cost tests stay focused. */
-const withCost = (body: Sheet) => body.map(row => row.length >= 5 ? row : [...row, ...Array(4 - row.length).fill(""), "500"]);
+/** Rows without an explicit cost or Location get a valid ₹500 and "HQ" so other tests stay focused. */
+const withCost = (body: Sheet) => body.map(row => {
+  const filled = [...row];
+  while (filled.length < 4) filled.push("");
+  if (filled.length < 5) filled.push("500");
+  if (filled.length < 6) filled.push("HQ");
+  return filled;
+});
 
 /** Same steps as the Bulk Upload page: check required columns → read file → validate (preview) → import valid rows. */
 async function upload(format: "xlsx" | "csv", body: Sheet, options: { header?: (string | number)[]; formats?: Record<string, string> } = {}) {
@@ -122,11 +128,11 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
   it("applies the same rules when saving, even without a preview", async () => {
     const caller = appRouter.createCaller(context);
     const result = await caller.asset.bulkCreate({ fileName: "direct.xlsx", rows: [
-      { rowNumber: 2, row: { assetId: "13000340", subAssetId: "01", name: "Part 1", purchaseCost: "500" } },
-      { rowNumber: 3, row: { assetId: "13000340", subAssetId: "02", name: "Part 2", purchaseCost: "500" } },
-      { rowNumber: 4, row: { assetId: "13000340", subAssetId: "01", name: "Part 1 again", purchaseCost: "500" } },
-      { rowNumber: 5, row: { assetId: "DBMAIN-001", name: "Repeated blank", purchaseCost: "500" } },
-      { rowNumber: 6, row: { assetId: "DBMAIN-001", subAssetId: "DB-SUB-1", name: "Repeated pair", purchaseCost: "500" } },
+      { rowNumber: 2, row: { assetId: "13000340", subAssetId: "01", name: "Part 1", purchaseCost: "500", locationName: "HQ" } },
+      { rowNumber: 3, row: { assetId: "13000340", subAssetId: "02", name: "Part 2", purchaseCost: "500", locationName: "HQ" } },
+      { rowNumber: 4, row: { assetId: "13000340", subAssetId: "01", name: "Part 1 again", purchaseCost: "500", locationName: "HQ" } },
+      { rowNumber: 5, row: { assetId: "DBMAIN-001", name: "Repeated blank", purchaseCost: "500", locationName: "HQ" } },
+      { rowNumber: 6, row: { assetId: "DBMAIN-001", subAssetId: "DB-SUB-1", name: "Repeated pair", purchaseCost: "500", locationName: "HQ" } },
     ] });
     expect(result.successfulRows).toBe(2);
     expect(result.failures).toEqual([
@@ -138,7 +144,7 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
 
   it("applies the same rules on the CSV import page", async () => {
     const caller = appRouter.createCaller(context);
-    const csv = ["Asset Name,Asset ID,Sub Asset ID,Purchase Cost (INR ₹)", "Part 1,13000340,01,500", "Part 2,13000340,02,500", "Chair,CHAIR-001,,500", "Part 1 again,13000340,01,500", "Chair again,CHAIR-001,,500", "Existing blank,DBMAIN-001,,500", "Existing pair,DBMAIN-001,DB-SUB-1,500"].join("\n");
+    const csv = ["Asset Name,Asset ID,Sub Asset ID,Purchase Cost (INR ₹),Location", "Part 1,13000340,01,500,HQ", "Part 2,13000340,02,500,HQ", "Chair,CHAIR-001,,500,HQ", "Part 1 again,13000340,01,500,HQ", "Chair again,CHAIR-001,,500,HQ", "Existing blank,DBMAIN-001,,500,HQ", "Existing pair,DBMAIN-001,DB-SUB-1,500,HQ"].join("\n");
     const result = await caller.asset.importCsv({ fileName: "assets.csv", csv });
     expect(result.successfulRows).toBe(3);
     expect(result.errors.map(error => [error.rowNumber, error.message])).toEqual([
@@ -185,7 +191,7 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
         });
 
         it("rejects a file without the Purchase Cost column before preview", async () => {
-          const result = await upload(format, [["Chair", "NOCOST-1"]], { header: ["Asset name", "Asset ID"] });
+          const result = await upload(format, [["Chair", "NOCOST-1", "HQ"]], { header: ["Asset name", "Asset ID", "Location"] });
           expect(result.missingColumns).toEqual([COST]);
           expect(await pairs()).not.toContain("NOCOST-1/");
         });
@@ -202,11 +208,11 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
     it("rejects bad costs when saving, even without a preview", async () => {
       const caller = appRouter.createCaller(context);
       const result = await caller.asset.bulkCreate({ fileName: "direct.xlsx", rows: [
-        { rowNumber: 2, row: { assetId: "SAVE-1", name: "No cost" } },
-        { rowNumber: 3, row: { assetId: "SAVE-2", name: "Zero", purchaseCost: "0" } },
-        { rowNumber: 4, row: { assetId: "SAVE-3", name: "Negative", purchaseCost: -5 } },
-        { rowNumber: 5, row: { assetId: "SAVE-4", name: "Rounds", purchaseCost: "0.004" } },
-        { rowNumber: 6, row: { assetId: "SAVE-5", name: "Ok", purchaseCost: "18,000" } },
+        { rowNumber: 2, row: { assetId: "SAVE-1", name: "No cost", locationName: "HQ" } },
+        { rowNumber: 3, row: { assetId: "SAVE-2", name: "Zero", purchaseCost: "0", locationName: "HQ" } },
+        { rowNumber: 4, row: { assetId: "SAVE-3", name: "Negative", purchaseCost: -5, locationName: "HQ" } },
+        { rowNumber: 5, row: { assetId: "SAVE-4", name: "Rounds", purchaseCost: "0.004", locationName: "HQ" } },
+        { rowNumber: 6, row: { assetId: "SAVE-5", name: "Ok", purchaseCost: "18,000", locationName: "HQ" } },
       ] });
       expect(result.successfulRows).toBe(1);
       expect(result.failures).toEqual([{ rowNumber: 2, message: REQUIRED }, { rowNumber: 3, message: NOT_POSITIVE }, { rowNumber: 4, message: NOT_POSITIVE }, { rowNumber: 5, message: ROUNDS }]);
@@ -215,7 +221,7 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
 
     it("applies the same rule on the CSV import page, and rejects a CSV without the column", async () => {
       const caller = appRouter.createCaller(context);
-      const csv = ["Asset Name,Asset ID,Purchase Cost (INR ₹)", "Item A,IMP-1,0.01", "Item B,IMP-2,500", 'Item C,IMP-3,"18,000"', "Item D,IMP-4,", "Item E,IMP-5,0", "Item F,IMP-6,-500", "Item G,IMP-7,abc", "Item H,IMP-8,0.004"].join("\n");
+      const csv = ["Asset Name,Asset ID,Purchase Cost (INR ₹),Location", "Item A,IMP-1,0.01,HQ", "Item B,IMP-2,500,HQ", 'Item C,IMP-3,"18,000",HQ', "Item D,IMP-4,,HQ", "Item E,IMP-5,0,HQ", "Item F,IMP-6,-500,HQ", "Item G,IMP-7,abc,HQ", "Item H,IMP-8,0.004,HQ"].join("\n");
       const result = await caller.asset.importCsv({ fileName: "assets.csv", csv });
       expect(result.successfulRows).toBe(3);
       expect(result.errors.map(error => [error.rowNumber, error.fieldName, error.message])).toEqual([
@@ -229,14 +235,75 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
     it("Register an asset enforces the same rule on the server before saving; editing stays unchanged", async () => {
       const caller = appRouter.createCaller(context);
       for (const [assetId, purchaseCost, message] of [["MANUAL-0", undefined, REQUIRED], ["MANUAL-Z", "0", NOT_POSITIVE], ["MANUAL-N", "-500", NOT_POSITIVE], ["MANUAL-X", "abc", INVALID], ["MANUAL-R", "0.004", ROUNDS]] as const) {
-        await expect(caller.asset.create({ assetId, name: "Manual asset", purchaseCost })).rejects.toMatchObject({ code: "BAD_REQUEST", message });
+        await expect(caller.asset.create({ assetId, name: "Manual asset", purchaseCost, locationName: "HQ" })).rejects.toMatchObject({ code: "BAD_REQUEST", message });
         expect(await pairs()).not.toContain(`${assetId}/`);
       }
-      const created = await caller.asset.create({ assetId: "MANUAL-1", name: "Manual asset", purchaseCost: "18,000" });
+      const created = await caller.asset.create({ assetId: "MANUAL-1", name: "Manual asset", purchaseCost: "18,000", locationName: "HQ" });
       expect(await costOf("MANUAL-1")).toBe("18000.00");
       // Editing an existing asset keeps its old rules: the cost can still be cleared.
       await caller.asset.update({ id: created.id, changes: { purchaseCost: "" } });
       expect(await costOf("MANUAL-1")).toBeNull();
+    });
+  });
+
+  describe("Location", () => {
+    const locationOf = async (assetId: string) => (await db.select({ locationName: assets.locationName }).from(assets).where(sql`${assets.assetId} = ${assetId}`))[0]?.locationName;
+    const REQUIRED = "Location is required";
+
+    for (const format of ["xlsx", "csv"] as const) {
+      describe(format === "xlsx" ? "Excel" : "CSV", () => {
+        it("flags blank and whitespace-only Locations by row number and imports the rest", async () => {
+          const { checks, imported } = await upload(format, [
+            ["Filled", "LOC-1", "", "", "500", "Hyderabad HQ"], // 2
+            ["Blank", "LOC-2", "", "", "500", ""], // 3
+            ["Spaces", "LOC-3", "", "", "500", "   "], // 4
+            ["Padded", "LOC-4", "", "", "500", "  Pune Office  "], // 5
+          ]);
+          expect(checks.map(check => [check.rowNumber, check.valid ? "valid" : check.errors.join(" ")])).toEqual([[2, "valid"], [3, REQUIRED], [4, REQUIRED], [5, "valid"]]);
+          expect(imported).toMatchObject({ successfulRows: 2, failures: [] });
+          expect([await locationOf("LOC-1"), await locationOf("LOC-4")]).toEqual(["Hyderabad HQ", "Pune Office"]);
+          expect((await pairs()).some(pair => /^LOC-[23]\//.test(pair))).toBe(false);
+        });
+
+        it("rejects a file without the Location column before preview", async () => {
+          const result = await upload(format, [["Chair", "NOLOC-1", "", "", "500"]], { header: ["Asset name", "Asset ID", "Sub Asset ID", "Purchase date", COST] });
+          expect(result.missingColumns).toEqual(["Location"]);
+          expect(await pairs()).not.toContain("NOLOC-1/");
+        });
+      });
+    }
+
+    it("rejects a blank Location when saving, even without a preview", async () => {
+      const caller = appRouter.createCaller(context);
+      const result = await caller.asset.bulkCreate({ fileName: "direct.xlsx", rows: [
+        { rowNumber: 2, row: { assetId: "SAVEL-1", name: "No location", purchaseCost: "500" } },
+        { rowNumber: 3, row: { assetId: "SAVEL-2", name: "Spaces", purchaseCost: "500", locationName: "   " } },
+        { rowNumber: 4, row: { assetId: "SAVEL-3", name: "Ok", purchaseCost: "500", locationName: "HQ" } },
+      ] });
+      expect(result.successfulRows).toBe(1);
+      expect(result.failures).toEqual([{ rowNumber: 2, message: REQUIRED }, { rowNumber: 3, message: REQUIRED }]);
+    });
+
+    it("applies the same rule on the CSV import page, and rejects a CSV without the column", async () => {
+      const caller = appRouter.createCaller(context);
+      const result = await caller.asset.importCsv({ fileName: "assets.csv", csv: ["Asset Name,Asset ID,Purchase Cost (INR ₹),Location", "Item A,IMPL-1,500,HQ", "Item B,IMPL-2,500,", "Item C,IMPL-3,500,   "].join("\n") });
+      expect(result.successfulRows).toBe(1);
+      expect(result.errors.map(error => [error.rowNumber, error.fieldName, error.message])).toEqual([[3, "Location", REQUIRED], [4, "Location", REQUIRED]]);
+      await expect(caller.asset.importCsv({ fileName: "noloc.csv", csv: "Asset Name,Asset ID,Purchase Cost (INR ₹)\nChair,NOLOCCSV-1,500" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: "The file must include a Location column." });
+      expect(await pairs()).not.toContain("NOLOCCSV-1/");
+    });
+
+    it("Register an asset requires a Location on the server; editing and existing records are unchanged", async () => {
+      const caller = appRouter.createCaller(context);
+      for (const locationName of [undefined, "", "   "]) {
+        await expect(caller.asset.create({ assetId: "MANL-X", name: "Manual asset", purchaseCost: "500", locationName })).rejects.toMatchObject({ code: "BAD_REQUEST", message: REQUIRED });
+      }
+      expect(await pairs()).not.toContain("MANL-X/");
+      const created = await caller.asset.create({ assetId: "MANL-1", name: "Manual asset", purchaseCost: "500", locationName: "HQ" });
+      await caller.asset.update({ id: created.id, changes: { locationName: "" } });
+      expect(await locationOf("MANL-1")).toBeNull();
+      // Records saved before this rule (no Location) are still there.
+      expect(await locationOf("LEGACY-1")).toBeNull();
     });
   });
 });

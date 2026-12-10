@@ -48,6 +48,7 @@ import { requireDb } from "./_core/localAuth";
 import { verificationDate, photoSchema } from "../shared/physicalVerification";
 import { ASSET_SORT_FIELDS } from "../shared/assetRegister";
 import { assetPairKey, checkAssetHierarchy, duplicateInDatabaseMessage } from "../shared/assetHierarchy";
+import { LOCATION_MESSAGES, locationError } from "../shared/assetLocation";
 import { BULK_COST_MESSAGES, CLEARABLE_TEXT_FIELDS, COST_ERROR, assertAssetValues, assetValueErrors, bulkCostError, costForDb, dateForDb, purchaseCostError } from "./assetValues";
 
 const statuses = ["available", "assigned", "checked_out", "under_maintenance", "lost", "damaged", "retired", "disposed"] as const;
@@ -144,13 +145,18 @@ function duplicatePairError(assetId: string, subAssetId: string | undefined) {
   return new TRPCError({ code: "CONFLICT", message: duplicateInDatabaseMessage(assetId, subAssetId) });
 }
 
-async function createAssetRecord(input: z.infer<typeof assetInput>, req: Parameters<typeof getPublicBaseUrl>[0], source = "Workspace operator", options: { subAssetRules?: boolean; requirePurchaseCost?: boolean } = {}) {
+async function createAssetRecord(input: z.infer<typeof assetInput>, req: Parameters<typeof getPublicBaseUrl>[0], source = "Workspace operator", options: { subAssetRules?: boolean; requirePurchaseCost?: boolean; requireLocation?: boolean } = {}) {
   const db = await getDb();
   if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." });
   if (options.requirePurchaseCost) {
     // Bulk uploads and Register an asset: Purchase Cost is required and must be greater than ₹0.
     const costError = purchaseCostError(input.purchaseCost);
     if (costError) throw new TRPCError({ code: "BAD_REQUEST", message: costError });
+  }
+  if (options.requireLocation) {
+    // Bulk uploads and Register an asset: Location must not be blank.
+    const locationProblem = locationError(input.locationName);
+    if (locationProblem) throw new TRPCError({ code: "BAD_REQUEST", message: locationProblem });
   }
   assertAssetValues(input);
   const assetId = input.assetId.trim();
@@ -245,11 +251,13 @@ export const assetRouter = router({
     // Register an asset: Purchase Cost is required and must be greater than ₹0 (same rule as bulk upload).
     const costError = purchaseCostError(fields.purchaseCost);
     if (costError) throw new TRPCError({ code: "BAD_REQUEST", message: costError });
+    const locationProblem = locationError(fields.locationName);
+    if (locationProblem) throw new TRPCError({ code: "BAD_REQUEST", message: locationProblem });
     // Check the photo before saving anything, so a bad photo never leaves a half-registered asset.
     if (referencePhoto) checkPhotos([referencePhoto]);
     let created: Awaited<ReturnType<typeof createAssetRecord>>;
     try {
-      created = await createAssetRecord(fields, ctx.req, "Workspace operator", { requirePurchaseCost: true });
+      created = await createAssetRecord(fields, ctx.req, "Workspace operator", { requirePurchaseCost: true, requireLocation: true });
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       const message = error instanceof Error && error.message.includes("Duplicate") ? "Asset ID or serial number already exists." : "Could not save the asset. Please review the fields and try again.";
@@ -289,6 +297,8 @@ export const assetRouter = router({
         errors.push(...assetValueErrors(parsed.data).filter(error => error !== COST_ERROR));
         const costError = bulkCostError(parsed.data.purchaseCost);
         if (costError) errors.push(costError);
+        const locationProblem = locationError(parsed.data.locationName);
+        if (locationProblem) errors.push(locationProblem);
         errors.push(...(hierarchy.get(index) ?? []));
         const serial = parsed.data.serialNumber?.trim().toLowerCase();
         if (serial && (knownSerials.has(serial) || seenSerials.has(serial))) errors.push("Serial number is duplicated.");
@@ -302,7 +312,7 @@ export const assetRouter = router({
     let successfulRows = 0;
     for (const { row, rowNumber } of input.rows) {
       try {
-        await createAssetRecord(row, ctx.req, "Bulk upload", { subAssetRules: true, requirePurchaseCost: true });
+        await createAssetRecord(row, ctx.req, "Bulk upload", { subAssetRules: true, requirePurchaseCost: true, requireLocation: true });
         successfulRows += 1;
       } catch (error) {
         failures.push({ rowNumber, message: error instanceof Error ? error.message : "Could not create this asset row." });
@@ -452,6 +462,7 @@ export const assetRouter = router({
     if (nameIndex < 0) throw new TRPCError({ code: "BAD_REQUEST", message: "The CSV must include an Asset Name column." });
     const indexMap = { assetId: column(["asset id", "assetid"]), subAssetId: column(["sub asset id", "subassetid"]), category: column(["category", "asset category"]), brand: column(["brand", "manufacturer"]), model: column(["model"]), serial: column(["serial number", "serialnumber", "serial"]), department: column(["department"]), location: column(["location"]), cost: column(["purchase cost (inr ₹)", "purchase cost (inr)", "purchase cost", "purchasecost", "cost"]) };
     if (indexMap.cost < 0) throw new TRPCError({ code: "BAD_REQUEST", message: BULK_COST_MESSAGES.missingColumn });
+    if (indexMap.location < 0) throw new TRPCError({ code: "BAD_REQUEST", message: LOCATION_MESSAGES.missingColumn });
     const dataRows = rows.slice(1).filter(row => row.some(cell => cell.trim()));
     const existingAssets = await db.select({ assetId: assets.assetId, subAssetId: assets.subAssetId, serialNumber: assets.serialNumber }).from(assets);
     const existingSerials = new Set(existingAssets.map(row => row.serialNumber).filter(Boolean) as string[]);
@@ -481,6 +492,8 @@ export const assetRouter = router({
       const costError = bulkCostError(get(indexMap.cost));
       if (costError) { errors.push({ rowNumber, fieldName: "Purchase Cost (INR ₹)", message: costError, rawData: JSON.stringify(row) }); continue; }
       const cost = costForDb(get(indexMap.cost)) ?? undefined;
+      const locationProblem = locationError(get(indexMap.location));
+      if (locationProblem) { errors.push({ rowNumber, fieldName: "Location", message: locationProblem, rawData: JSON.stringify(row) }); continue; }
       try {
         const now = new Date();
         const result = await db.insert(assets).values({ assetId, subAssetId, name, categoryName: get(indexMap.category), brand: get(indexMap.brand), model: get(indexMap.model), serialNumber: serial, departmentName: get(indexMap.department), locationName: get(indexMap.location), purchaseCost: cost, currency: "INR", condition: "good", status: "available", isDemo: 0, lastActivityAt: now });

@@ -70,8 +70,8 @@ function readBook(data: ArrayBuffer, fileName: string) {
     : XLSX.read(data, { type: "array", cellDates: false });
 }
 
-/** Columns that every bulk upload file must have. Purchase Cost is required for every row. */
-export const BULK_REQUIRED_COLUMNS = ["Purchase cost (INR ₹)"] as const;
+/** Columns that every bulk upload file must have. Purchase Cost and Location are required for every row. */
+export const BULK_REQUIRED_COLUMNS = ["Purchase cost (INR ₹)", "Location"] as const;
 
 /** Required column labels missing from the header row of the file's first sheet. */
 export function missingBulkColumns(data: ArrayBuffer, fileName: string): string[] {
