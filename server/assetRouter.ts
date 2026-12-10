@@ -48,7 +48,7 @@ import { requireDb } from "./_core/localAuth";
 import { verificationDate, photoSchema } from "../shared/physicalVerification";
 import { ASSET_SORT_FIELDS } from "../shared/assetRegister";
 import { assetPairKey, checkAssetHierarchy, duplicateInDatabaseMessage } from "../shared/assetHierarchy";
-import { CLEARABLE_TEXT_FIELDS, assertAssetValues, assetValueErrors, costForDb, dateForDb, parseCostInput } from "./assetValues";
+import { BULK_COST_MESSAGES, CLEARABLE_TEXT_FIELDS, COST_ERROR, assertAssetValues, assetValueErrors, bulkCostError, costForDb, dateForDb } from "./assetValues";
 
 const statuses = ["available", "assigned", "checked_out", "under_maintenance", "lost", "damaged", "retired", "disposed"] as const;
 const conditions = ["new", "good", "fair", "damaged", "critical"] as const;
@@ -147,6 +147,11 @@ function duplicatePairError(assetId: string, subAssetId: string | undefined) {
 async function createAssetRecord(input: z.infer<typeof assetInput>, req: Parameters<typeof getPublicBaseUrl>[0], source = "Workspace operator", options: { subAssetRules?: boolean } = {}) {
   const db = await getDb();
   if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." });
+  if (options.subAssetRules) {
+    // Bulk uploads: Purchase Cost is required and must be greater than ₹0.
+    const costError = bulkCostError(input.purchaseCost);
+    if (costError) throw new TRPCError({ code: "BAD_REQUEST", message: costError });
+  }
   assertAssetValues(input);
   const assetId = input.assetId.trim();
   if (options.subAssetRules) await assertHierarchyForSave(db, assetId, asOptional(input.subAssetId));
@@ -277,7 +282,10 @@ export const assetRouter = router({
       const errors: string[] = [];
       if (!parsed.success) errors.push(...parsed.error.issues.map(issue => `${String(issue.path[0] ?? "Row")}: ${issue.message}`));
       if (parsed.success) {
-        errors.push(...assetValueErrors(parsed.data));
+        // The bulk cost rule replaces the general cost format message for these rows.
+        errors.push(...assetValueErrors(parsed.data).filter(error => error !== COST_ERROR));
+        const costError = bulkCostError(parsed.data.purchaseCost);
+        if (costError) errors.push(costError);
         errors.push(...(hierarchy.get(index) ?? []));
         const serial = parsed.data.serialNumber?.trim().toLowerCase();
         if (serial && (knownSerials.has(serial) || seenSerials.has(serial))) errors.push("Serial number is duplicated.");
@@ -440,6 +448,7 @@ export const assetRouter = router({
     const nameIndex = column(["asset name", "name"]);
     if (nameIndex < 0) throw new TRPCError({ code: "BAD_REQUEST", message: "The CSV must include an Asset Name column." });
     const indexMap = { assetId: column(["asset id", "assetid"]), subAssetId: column(["sub asset id", "subassetid"]), category: column(["category", "asset category"]), brand: column(["brand", "manufacturer"]), model: column(["model"]), serial: column(["serial number", "serialnumber", "serial"]), department: column(["department"]), location: column(["location"]), cost: column(["purchase cost (inr ₹)", "purchase cost (inr)", "purchase cost", "purchasecost", "cost"]) };
+    if (indexMap.cost < 0) throw new TRPCError({ code: "BAD_REQUEST", message: BULK_COST_MESSAGES.missingColumn });
     const dataRows = rows.slice(1).filter(row => row.some(cell => cell.trim()));
     const existingAssets = await db.select({ assetId: assets.assetId, subAssetId: assets.subAssetId, serialNumber: assets.serialNumber }).from(assets);
     const existingSerials = new Set(existingAssets.map(row => row.serialNumber).filter(Boolean) as string[]);
@@ -466,12 +475,12 @@ export const assetRouter = router({
       const hierarchyErrors = hierarchy.get(offset);
       if (hierarchyErrors) { errors.push({ rowNumber, fieldName: subAssetId ? "Sub Asset ID" : "Asset ID", message: hierarchyErrors.join(" "), rawData: JSON.stringify(row) }); continue; }
       if (serial && (existingSerials.has(serial) || seenSerials.has(serial))) { errors.push({ rowNumber, fieldName: "Serial Number", message: "Serial number is duplicated.", rawData: JSON.stringify(row) }); continue; }
-      const parsedCost = parseCostInput(get(indexMap.cost));
-      const cost = parsedCost === "invalid" ? undefined : parsedCost;
-      if (parsedCost === "invalid") { errors.push({ rowNumber, fieldName: "Purchase Cost (INR ₹)", message: "Purchase Cost (INR ₹) must be a number.", rawData: JSON.stringify(row) }); continue; }
+      const costError = bulkCostError(get(indexMap.cost));
+      if (costError) { errors.push({ rowNumber, fieldName: "Purchase Cost (INR ₹)", message: costError, rawData: JSON.stringify(row) }); continue; }
+      const cost = costForDb(get(indexMap.cost)) ?? undefined;
       try {
         const now = new Date();
-        const result = await db.insert(assets).values({ assetId, subAssetId, name, categoryName: get(indexMap.category), brand: get(indexMap.brand), model: get(indexMap.model), serialNumber: serial, departmentName: get(indexMap.department), locationName: get(indexMap.location), purchaseCost: cost?.toFixed(2), currency: "INR", condition: "good", status: "available", isDemo: 0, lastActivityAt: now });
+        const result = await db.insert(assets).values({ assetId, subAssetId, name, categoryName: get(indexMap.category), brand: get(indexMap.brand), model: get(indexMap.model), serialNumber: serial, departmentName: get(indexMap.department), locationName: get(indexMap.location), purchaseCost: cost, currency: "INR", condition: "good", status: "available", isDemo: 0, lastActivityAt: now });
         const assetDbId = Number(result[0].insertId);
         await createQr(db, assetDbId, ctx.req);
         await db.insert(assetEvents).values({ assetId: assetDbId, eventType: "created", title: "Asset imported", description: `${assetId} was created from ${input.fileName}.`, actorName: "Bulk import", occurredAt: now });
