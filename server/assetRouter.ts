@@ -47,6 +47,7 @@ import { assetMediaRouter, insertAssetPhoto, setReferencePhoto } from "./assetMe
 import { requireDb } from "./_core/localAuth";
 import { verificationDate, photoSchema } from "../shared/physicalVerification";
 import { ASSET_SORT_FIELDS } from "../shared/assetRegister";
+import { assetPairKey, checkAssetHierarchy, hierarchyMessages, mainAssetsFirst } from "../shared/assetHierarchy";
 import { CLEARABLE_TEXT_FIELDS, assertAssetValues, assetValueErrors, costForDb, dateForDb, parseCostInput } from "./assetValues";
 
 const statuses = ["available", "assigned", "checked_out", "under_maintenance", "lost", "damaged", "retired", "disposed"] as const;
@@ -124,13 +125,39 @@ async function findAssetOrThrow(id: number) {
   return detail;
 }
 
-async function createAssetRecord(input: z.infer<typeof assetInput>, req: Parameters<typeof getPublicBaseUrl>[0], source = "Workspace operator") {
+function isDuplicateKeyError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { code, errno, cause } = error as { code?: string; errno?: number; cause?: unknown };
+  return code === "ER_DUP_ENTRY" || errno === 1062 || isDuplicateKeyError(cause);
+}
+
+/**
+ * Bulk upload rule check at save time: the Asset ID + Sub Asset ID pair must be new and a
+ * sub-asset's main asset must already be saved (bulk saves main assets first).
+ */
+async function assertHierarchyForSave(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, assetId: string, subAssetId: string | undefined) {
+  const rows = await db.select({ assetId: assets.assetId, subAssetId: assets.subAssetId }).from(assets).where(eq(assets.assetId, assetId));
+  const key = assetPairKey(assetId, subAssetId);
+  if (rows.some(row => assetPairKey(row.assetId, row.subAssetId) === key)) {
+    throw new TRPCError({ code: "CONFLICT", message: subAssetId ? hierarchyMessages.subInDatabase(assetId, subAssetId) : hierarchyMessages.mainInDatabase(assetId) });
+  }
+  if (subAssetId && !rows.some(row => !row.subAssetId?.trim())) throw new TRPCError({ code: "BAD_REQUEST", message: hierarchyMessages.missingMain(assetId) });
+}
+
+function duplicatePairError(assetId: string, subAssetId: string | undefined) {
+  return new TRPCError({ code: "CONFLICT", message: subAssetId ? hierarchyMessages.subInDatabase(assetId, subAssetId) : hierarchyMessages.mainInDatabase(assetId) });
+}
+
+async function createAssetRecord(input: z.infer<typeof assetInput>, req: Parameters<typeof getPublicBaseUrl>[0], source = "Workspace operator", options: { subAssetRules?: boolean } = {}) {
   const db = await getDb();
   if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." });
   assertAssetValues(input);
   const assetId = input.assetId.trim();
-  const [existing] = await db.select({ id: assets.id }).from(assets).where(eq(assets.assetId, assetId)).limit(1);
-  if (existing) throw new TRPCError({ code: "CONFLICT", message: `Asset ID "${assetId}" already exists.` });
+  if (options.subAssetRules) await assertHierarchyForSave(db, assetId, asOptional(input.subAssetId));
+  else {
+    const [existing] = await db.select({ id: assets.id }).from(assets).where(eq(assets.assetId, assetId)).limit(1);
+    if (existing) throw new TRPCError({ code: "CONFLICT", message: `Asset ID "${assetId}" already exists.` });
+  }
   const dates = { purchaseDate: dateForDb(input.purchaseDate) ?? undefined, warrantyStartDate: dateForDb(input.warrantyStartDate) ?? undefined, warrantyExpiryDate: dateForDb(input.warrantyExpiryDate) ?? undefined };
   const now = new Date();
   const values = {
@@ -147,7 +174,7 @@ async function createAssetRecord(input: z.infer<typeof assetInput>, req: Paramet
     const id = Number(result[0].insertId);
     const qr = await createQr(tx, id, req);
     return { id, qr };
-  });
+  }).catch(error => { throw isDuplicateKeyError(error) ? duplicatePairError(assetId, values.subAssetId) : error; });
   await db.insert(assetEvents).values({ assetId: id, eventType: "created", title: source === "Workspace operator" ? "Asset registered" : "Asset imported", description: `${assetId} was added to the asset register.`, actorName: source, occurredAt: now });
   await createAuditLog({ assetId: id, action: source === "Workspace operator" ? "create" : "import", entityType: "asset", entityId: id, afterData: { ...values, qrToken: qr.token }, actorName: source });
   return { id, assetId, qr };
@@ -237,42 +264,47 @@ export const assetRouter = router({
       return { ...created, photoSaved: false };
     }
   }),
-  bulkValidate: adminProcedure.input(z.object({ rows: z.array(z.unknown()).min(1).max(500) })).mutation(async ({ input }) => {
+  bulkValidate: adminProcedure.input(z.object({
+    rows: z.array(z.unknown()).min(1).max(500),
+    /** Spreadsheet row number of rows[0]; lets messages name the right row when a file is sent in batches. */
+    firstRowNumber: z.number().int().min(2).optional(),
+    /** Main Asset IDs (blank Sub Asset ID) anywhere in the whole upload, so a parent in another batch counts. */
+    uploadMainAssetIds: z.array(z.string().max(80)).max(100_000).optional(),
+  })).mutation(async ({ input }) => {
     const db = await getDb();
     if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database is not available." });
-    const [assetRows, serialRows] = await Promise.all([db.select({ assetId: assets.assetId }).from(assets), db.select({ serialNumber: assets.serialNumber }).from(assets)]);
-    const knownIds = new Set(assetRows.map(row => row.assetId.toLowerCase()));
+    const firstRowNumber = input.firstRowNumber ?? 2;
+    const [assetRows, serialRows] = await Promise.all([db.select({ assetId: assets.assetId, subAssetId: assets.subAssetId }).from(assets), db.select({ serialNumber: assets.serialNumber }).from(assets)]);
     const knownSerials = new Set(serialRows.map(row => row.serialNumber?.toLowerCase()).filter(Boolean) as string[]);
-    const seenIds = new Set<string>();
     const seenSerials = new Set<string>();
-    return input.rows.map((row, index) => {
-      const parsed = assetInput.safeParse(row);
+    const parsedRows = input.rows.map(row => assetInput.safeParse(row));
+    const hierarchy = checkAssetHierarchy(parsedRows.map(parsed => parsed.success ? parsed.data : {}), { existing: assetRows, uploadMainAssetIds: input.uploadMainAssetIds, firstRowNumber });
+    return parsedRows.map((parsed, index) => {
       const errors: string[] = [];
       if (!parsed.success) errors.push(...parsed.error.issues.map(issue => `${String(issue.path[0] ?? "Row")}: ${issue.message}`));
       if (parsed.success) {
         errors.push(...assetValueErrors(parsed.data));
-        const id = parsed.data.assetId?.trim().toLowerCase();
+        errors.push(...(hierarchy.errors.get(index) ?? []));
         const serial = parsed.data.serialNumber?.trim().toLowerCase();
-        if (id && (knownIds.has(id) || seenIds.has(id))) errors.push("Asset ID is duplicated.");
         if (serial && (knownSerials.has(serial) || seenSerials.has(serial))) errors.push("Serial number is duplicated.");
-        if (id) seenIds.add(id);
         if (serial) seenSerials.add(serial);
       }
-      return { rowNumber: index + 2, valid: errors.length === 0, errors };
+      return { rowNumber: firstRowNumber + index, valid: errors.length === 0, errors, needsMainFromUpload: hierarchy.needsMainFromUpload.has(index) };
     });
   }),
   bulkCreate: adminProcedure.input(z.object({ fileName: z.string().trim().min(1).max(220), rows: z.array(z.object({ row: assetInput, rowNumber: z.number().int().positive() })).min(1).max(500) })).mutation(async ({ input, ctx }) => {
     const failures: { rowNumber: number; message: string }[] = [];
     let successfulRows = 0;
-    for (let index = 0; index < input.rows.length; index += 1) {
-      const { row, rowNumber } = input.rows[index];
+    // Main assets are saved before sub-assets so a parent listed below its sub-assets exists in time.
+    for (const { row, rowNumber } of mainAssetsFirst(input.rows, item => item.row)) {
       try {
-        await createAssetRecord(row, ctx.req, "Bulk upload");
+        await createAssetRecord(row, ctx.req, "Bulk upload", { subAssetRules: true });
         successfulRows += 1;
       } catch (error) {
         failures.push({ rowNumber, message: error instanceof Error ? error.message : "Could not create this asset row." });
       }
     }
+    failures.sort((a, b) => a.rowNumber - b.rowNumber);
     return { totalRows: input.rows.length, successfulRows, failedRows: failures.length, failures };
   }),
   update: adminProcedure.input(z.object({ id: z.number().int().positive(), changes: assetInput.partial() })).mutation(async ({ input }) => {
@@ -297,7 +329,7 @@ export const assetRouter = router({
     if (input.changes.warrantyStartDate !== undefined) patch.warrantyStartDate = dateForDb(input.changes.warrantyStartDate);
     if (input.changes.warrantyExpiryDate !== undefined) patch.warrantyExpiryDate = dateForDb(input.changes.warrantyExpiryDate);
     patch.lastActivityAt = new Date();
-    await db.update(assets).set(patch).where(eq(assets.id, input.id));
+    await db.update(assets).set(patch).where(eq(assets.id, input.id)).catch(error => { throw isDuplicateKeyError(error) ? duplicatePairError(detail.asset.assetId, ((patch.subAssetId !== undefined ? patch.subAssetId : detail.asset.subAssetId) ?? undefined) as string | undefined) : error; });
     await db.insert(assetEvents).values({ assetId: input.id, eventType: "updated", title: "Asset details updated", description: `${detail.asset.assetId} was updated.`, actorName: "Workspace operator" });
     await createAuditLog({ assetId: input.id, action: "update", entityType: "asset", entityId: input.id, beforeData: detail.asset, afterData: patch });
     return getAssetById(input.id);
@@ -417,16 +449,22 @@ export const assetRouter = router({
     if (nameIndex < 0) throw new TRPCError({ code: "BAD_REQUEST", message: "The CSV must include an Asset Name column." });
     const indexMap = { assetId: column(["asset id", "assetid"]), subAssetId: column(["sub asset id", "subassetid"]), category: column(["category", "asset category"]), brand: column(["brand", "manufacturer"]), model: column(["model"]), serial: column(["serial number", "serialnumber", "serial"]), department: column(["department"]), location: column(["location"]), cost: column(["purchase cost (inr ₹)", "purchase cost (inr)", "purchase cost", "purchasecost", "cost"]) };
     const dataRows = rows.slice(1).filter(row => row.some(cell => cell.trim()));
-    const existingSerials = new Set((await db.select({ serialNumber: assets.serialNumber }).from(assets)).map(row => row.serialNumber).filter(Boolean) as string[]);
+    const existingAssets = await db.select({ assetId: assets.assetId, subAssetId: assets.subAssetId, serialNumber: assets.serialNumber }).from(assets);
+    const existingSerials = new Set(existingAssets.map(row => row.serialNumber).filter(Boolean) as string[]);
     const seenSerials = new Set<string>();
+    const cell = (row: string[], index: number) => index >= 0 ? row[index]?.trim() || undefined : undefined;
+    const hierarchy = checkAssetHierarchy(dataRows.map(row => ({ assetId: cell(row, indexMap.assetId), subAssetId: cell(row, indexMap.subAssetId) })), { existing: existingAssets });
+    // Main Asset IDs that exist now; grows as main rows are saved so their sub-assets can follow.
+    const savedMains = new Set(existingAssets.filter(row => !row.subAssetId?.trim()).map(row => row.assetId.trim().toLowerCase()));
     const jobResult = await db.insert(importJobs).values({ fileName: input.fileName, totalRows: dataRows.length, status: "validated" });
     const jobId = Number(jobResult[0].insertId);
     const errors: { rowNumber: number; fieldName: string; message: string; rawData: string }[] = [];
     let successfulRows = 0;
-    for (let offset = 0; offset < dataRows.length; offset += 1) {
-      const row = dataRows[offset];
+    // Main assets are saved before sub-assets so a parent listed below its sub-assets exists in time.
+    const order = mainAssetsFirst(dataRows.map((row, offset) => ({ row, offset })), item => ({ subAssetId: cell(item.row, indexMap.subAssetId) }));
+    for (const { row, offset } of order) {
       const rowNumber = offset + 2;
-      const get = (index: number) => index >= 0 ? row[index]?.trim() || undefined : undefined;
+      const get = (index: number) => cell(row, index);
       const name = get(nameIndex);
       const serial = get(indexMap.serial);
       const subAssetId = get(indexMap.subAssetId);
@@ -435,6 +473,9 @@ export const assetRouter = router({
       const assetId = get(indexMap.assetId);
       if (!assetId) { errors.push({ rowNumber, fieldName: "Asset ID", message: "Asset ID is required.", rawData: JSON.stringify(row) }); continue; }
       if (assetId.length > 80) { errors.push({ rowNumber, fieldName: "Asset ID", message: "Asset ID must be at most 80 characters.", rawData: JSON.stringify(row) }); continue; }
+      const hierarchyErrors = hierarchy.errors.get(offset);
+      if (hierarchyErrors) { errors.push({ rowNumber, fieldName: subAssetId ? "Sub Asset ID" : "Asset ID", message: hierarchyErrors.join(" "), rawData: JSON.stringify(row) }); continue; }
+      if (subAssetId && !savedMains.has(assetId.toLowerCase())) { errors.push({ rowNumber, fieldName: "Sub Asset ID", message: hierarchyMessages.missingMain(assetId), rawData: JSON.stringify(row) }); continue; }
       if (serial && (existingSerials.has(serial) || seenSerials.has(serial))) { errors.push({ rowNumber, fieldName: "Serial Number", message: "Serial number is duplicated.", rawData: JSON.stringify(row) }); continue; }
       const parsedCost = parseCostInput(get(indexMap.cost));
       const cost = parsedCost === "invalid" ? undefined : parsedCost;
@@ -448,10 +489,13 @@ export const assetRouter = router({
         await createAuditLog({ assetId: assetDbId, action: "import", entityType: "asset", entityId: assetDbId, afterData: { assetId, sourceFile: input.fileName }, actorName: "Bulk import" });
         successfulRows += 1;
         if (serial) { existingSerials.add(serial); seenSerials.add(serial); }
+        if (!subAssetId) savedMains.add(assetId.toLowerCase());
       } catch (error) {
-        errors.push({ rowNumber, fieldName: "Asset ID", message: error instanceof Error && error.message.includes("Duplicate") ? "Asset ID already exists." : "Could not create this asset row.", rawData: JSON.stringify(row) });
+        const duplicate = isDuplicateKeyError(error) || (error instanceof Error && error.message.includes("Duplicate"));
+        errors.push({ rowNumber, fieldName: subAssetId ? "Sub Asset ID" : "Asset ID", message: duplicate ? duplicatePairError(assetId, subAssetId).message : "Could not create this asset row.", rawData: JSON.stringify(row) });
       }
     }
+    errors.sort((a, b) => a.rowNumber - b.rowNumber);
     if (errors.length) await db.insert(importErrors).values(errors.map(error => ({ importJobId: jobId, ...error })));
     await db.update(importJobs).set({ successfulRows, failedRows: errors.length, errorCount: errors.length, status: successfulRows ? "completed" : "failed" }).where(eq(importJobs.id, jobId));
     return { jobId, totalRows: dataRows.length, successfulRows, failedRows: errors.length, errors };
