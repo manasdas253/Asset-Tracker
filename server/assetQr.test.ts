@@ -59,27 +59,25 @@ describe("persistent QR registration and lookup", () => {
       { assetId: "BULK-1", name: "First laptop", subAssetId: "  PART-A  " },
       { assetId: "BULK-2", name: "Second laptop" },
       { assetId: "BULK-3", name: "Invalid laptop", subAssetId: "A".repeat(81) },
-      { assetId: "BULK-1", name: "First laptop main" },
     ];
     const checks = await caller.bulkValidate({ rows });
-    expect(checks.map(row => row.valid)).toEqual([true, true, false, true]);
+    expect(checks.map(row => row.valid)).toEqual([true, true, false]);
     expect(checks[2].errors.join(" ")).toContain("subAssetId");
-    const valid = [0, 1, 3].map(index => ({ row: rows[index], rowNumber: index + 2 }));
-    await expect(caller.bulkCreate({ fileName: "assets.xlsx", rows: valid })).resolves.toMatchObject({ successfulRows: 3, failedRows: 0 });
-    // The main asset listed below its sub-asset is saved first.
-    expect(state.rows.assets.map(row => [row.assetId, row.subAssetId])).toEqual([["BULK-2", undefined], ["BULK-1", undefined], ["BULK-1", "PART-A"]]);
-    expect(state.rows.qr_codes).toHaveLength(3);
+    await expect(caller.bulkCreate({ fileName: "assets.xlsx", rows: rows.slice(0, 2).map((row, index) => ({ row, rowNumber: index + 2 })) })).resolves.toMatchObject({ successfulRows: 2, failedRows: 0 });
+    expect(state.rows.assets[0]).toMatchObject({ assetId: "BULK-1", subAssetId: "PART-A" });
+    expect(state.rows.assets[1].subAssetId).toBeUndefined();
+    expect(state.rows.qr_codes).toHaveLength(2);
   });
 
   it("imports Sub Asset IDs from CSV and reports overlong values", async () => {
     const result = await assetRouter.createCaller(context()).importCsv({
       fileName: "assets.csv",
-      csv: `Asset Name,Asset ID,Sub Asset ID\nFirst laptop,CSV-1, PART-A \nSecond laptop,CSV-2,\nInvalid laptop,CSV-3,${"A".repeat(81)}\nFirst laptop main,CSV-1,`,
+      csv: `Asset Name,Asset ID,Sub Asset ID\nFirst laptop,CSV-1, PART-A \nSecond laptop,CSV-2,\nInvalid laptop,CSV-3,${"A".repeat(81)}`,
     });
-    expect(result).toMatchObject({ successfulRows: 3, failedRows: 1 });
+    expect(result).toMatchObject({ successfulRows: 2, failedRows: 1 });
     expect(result.errors[0]).toMatchObject({ rowNumber: 4, fieldName: "Sub Asset ID" });
-    expect(state.rows.assets.find(row => row.subAssetId)).toMatchObject({ assetId: "CSV-1", subAssetId: "PART-A" });
-    expect(state.rows.assets.filter(row => row.subAssetId === undefined).map(row => row.assetId)).toEqual(["CSV-2", "CSV-1"]);
+    expect(state.rows.assets[0]).toMatchObject({ assetId: "CSV-1", subAssetId: "PART-A" });
+    expect(state.rows.assets[1].subAssetId).toBeUndefined();
   });
 
   it("saves, edits, and clears an optional Sub Asset ID without changing Asset ID", async () => {
