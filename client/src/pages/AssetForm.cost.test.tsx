@@ -16,6 +16,7 @@ const cost = () => screen.getByLabelText(/Purchase cost \(INR ₹\)/) as HTMLInp
 function fillRequired() {
   fireEvent.change(screen.getAllByPlaceholderText("e.g. Latitude 7440")[0], { target: { value: "Laptop" } });
   fireEvent.change(screen.getByLabelText("Asset ID"), { target: { value: "IIMS-LAP-0001" } });
+  fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: "HQ" } });
 }
 const save = () => fireEvent.click(screen.getByRole("button", { name: /Save & generate QR/ }));
 
@@ -61,5 +62,45 @@ describe("Register an asset: Purchase Cost (INR ₹)", () => {
     save();
     expect(mutate).toHaveBeenCalledTimes(1);
     expect(mutate.mock.calls[0][0]).toMatchObject({ assetId: "IIMS-LAP-0001", purchaseCost: value });
+  });
+});
+
+describe("Register an asset: Location", () => {
+  const location = () => screen.getByLabelText(/^Location/) as HTMLInputElement;
+  const locationAlert = () => document.getElementById("register-location-error");
+
+  it("marks Location required and shows no error before it has been touched", () => {
+    render(<AssetForm />);
+    expect(screen.getByText("Location").parentElement?.textContent).toContain("*");
+    expect(location().getAttribute("aria-required")).toBe("true");
+    expect(locationAlert()).toBeNull();
+  });
+
+  it.each(["", "   "])("blocks saving a blank Location %j and shows “Location is required” beside the field", value => {
+    render(<AssetForm />);
+    fillRequired();
+    fireEvent.change(cost(), { target: { value: "500" } });
+    fireEvent.change(location(), { target: { value } });
+    save();
+    expect(mutate).not.toHaveBeenCalled();
+    expect(locationAlert()?.textContent).toBe("Location is required");
+    expect(location().getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("shows the error when the field is left blank, and clears it once a Location is typed", () => {
+    render(<AssetForm />);
+    fireEvent.blur(location());
+    expect(locationAlert()?.textContent).toBe("Location is required");
+    fireEvent.change(location(), { target: { value: "Pune Office" } });
+    expect(locationAlert()).toBeNull();
+  });
+
+  it("saves when Location is filled", () => {
+    render(<AssetForm />);
+    fillRequired();
+    fireEvent.change(cost(), { target: { value: "500" } });
+    save();
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(mutate.mock.calls[0][0]).toMatchObject({ locationName: "HQ" });
   });
 });

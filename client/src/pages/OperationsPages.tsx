@@ -1374,7 +1374,7 @@ export function ImportPage() {
               template
             </Button>
             <div className="rounded-xl bg-[#fbf1f1] p-4 text-xs leading-5 text-[#397c7d]">
-              Required: <b>Asset Name</b> and <b>Purchase Cost (INR ₹)</b> greater than ₹0 (at least 0.01) on every row. Asset ID is generated when blank. Sub Asset ID is optional (up to 80 characters); each Asset ID + Sub Asset ID combination must be unique (a blank Sub Asset ID counts as one). Purchase Cost values are entered in
+              Required: <b>Asset Name</b>, <b>Purchase Cost (INR ₹)</b> greater than ₹0 (at least 0.01) and <b>Location</b> on every row. Asset ID is generated when blank. Sub Asset ID is optional (up to 80 characters); each Asset ID + Sub Asset ID combination must be unique (a blank Sub Asset ID counts as one). Purchase Cost values are entered in
               Indian Rupees (₹). Asset IDs and QR identities are generated on
               import for blank values. Invalid rows should be corrected before
               committing.
