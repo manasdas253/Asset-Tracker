@@ -163,7 +163,7 @@ describe.skipIf(!process.env.MEDIA_TEST_DATABASE_URL)("Photos & Documents with d
   });
 
   it("keeps bulk import and editing working", async () => {
-    const result = await admin.asset.bulkCreate({ fileName: "assets.csv", rows: [{ rowNumber: 2, row: { assetId: "BULK-M-1", name: "Bulk asset" } }] });
+    const result = await admin.asset.bulkCreate({ fileName: "assets.csv", rows: [{ rowNumber: 2, row: { assetId: "BULK-M-1", name: "Bulk asset", purchaseCost: "500" } }] });
     expect(result).toMatchObject({ successfulRows: 1, failedRows: 0 });
     const [row] = await db.select().from(assets).where(eq(assets.assetId, "BULK-M-1"));
     expect((await admin.asset.media.list({ assetId: row.id })).reference).toBeNull();

@@ -54,6 +54,33 @@ export function costForDb(value: unknown): string | null {
   return parsed === null || parsed === "invalid" ? null : parsed.toFixed(2);
 }
 
+export const BULK_COST_LABEL = "Purchase Cost (INR ₹)";
+export const BULK_COST_MESSAGES = {
+  missingColumn: `The file must include a ${BULK_COST_LABEL} column.`,
+  required: `${BULK_COST_LABEL} is required.`,
+  notPositive: `${BULK_COST_LABEL} must be greater than ₹0.`,
+  roundsToZero: `${BULK_COST_LABEL} must be at least ₹0.01; this amount would be saved as ₹0.00.`,
+  invalid: `${BULK_COST_LABEL} must be a number greater than ₹0, e.g. 500 or 18,000.`,
+} as const;
+
+/**
+ * Bulk uploads only (Excel, CSV and the CSV import page): Purchase Cost is required and must be
+ * greater than ₹0 after rounding to the 2 decimal places stored in the database.
+ * Returns the error message, or undefined when the cost is acceptable.
+ */
+export function bulkCostError(value: unknown): string | undefined {
+  const parsed = parseCostInput(value);
+  if (parsed === null) return BULK_COST_MESSAGES.required;
+  if (parsed === "invalid") {
+    const text = typeof value === "number" ? String(value) : String(value).trim();
+    // Negative amounts (e.g. -500, ₹-500, (500)) get the "greater than ₹0" message, not a format one.
+    return /^\(.*\)$|^(₹|rs\.?|inr)?\s*-/i.test(text) ? BULK_COST_MESSAGES.notPositive : BULK_COST_MESSAGES.invalid;
+  }
+  if (parsed <= 0) return BULK_COST_MESSAGES.notPositive;
+  if (Number(costForDb(parsed)) <= 0) return BULK_COST_MESSAGES.roundsToZero;
+  return undefined;
+}
+
 export function dateForDb(value: unknown): Date | null {
   const parsed = parseDateInput(value);
   return parsed === null || parsed === "invalid" ? null : parsed;

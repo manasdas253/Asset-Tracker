@@ -56,9 +56,9 @@ describe("persistent QR registration and lookup", () => {
   it("validates and persists optional Sub Asset IDs in bulk uploads", async () => {
     const caller = assetRouter.createCaller(context());
     const rows = [
-      { assetId: "BULK-1", name: "First laptop", subAssetId: "  PART-A  " },
-      { assetId: "BULK-2", name: "Second laptop" },
-      { assetId: "BULK-3", name: "Invalid laptop", subAssetId: "A".repeat(81) },
+      { assetId: "BULK-1", name: "First laptop", subAssetId: "  PART-A  ", purchaseCost: "500" },
+      { assetId: "BULK-2", name: "Second laptop", purchaseCost: "18,000" },
+      { assetId: "BULK-3", name: "Invalid laptop", subAssetId: "A".repeat(81), purchaseCost: "500" },
     ];
     const checks = await caller.bulkValidate({ rows });
     expect(checks.map(row => row.valid)).toEqual([true, true, false]);
@@ -72,7 +72,7 @@ describe("persistent QR registration and lookup", () => {
   it("imports Sub Asset IDs from CSV and reports overlong values", async () => {
     const result = await assetRouter.createCaller(context()).importCsv({
       fileName: "assets.csv",
-      csv: `Asset Name,Asset ID,Sub Asset ID\nFirst laptop,CSV-1, PART-A \nSecond laptop,CSV-2,\nInvalid laptop,CSV-3,${"A".repeat(81)}`,
+      csv: `Asset Name,Asset ID,Sub Asset ID,Purchase Cost (INR ₹)\nFirst laptop,CSV-1, PART-A ,500\nSecond laptop,CSV-2,,0.01\nInvalid laptop,CSV-3,${"A".repeat(81)},500`,
     });
     expect(result).toMatchObject({ successfulRows: 2, failedRows: 1 });
     expect(result.errors[0]).toMatchObject({ rowNumber: 4, fieldName: "Sub Asset ID" });
@@ -143,7 +143,7 @@ describe("persistent QR registration and lookup", () => {
     expect(state.rows.assets.some(row => row.assetId === "EDIT-2")).toBe(false);
     const checks = await caller.bulkValidate({ rows: [{ assetId: "EDIT-3", name: "Ok", purchaseCost: "1,20,000" }, { assetId: "EDIT-4", name: "Bad", purchaseCost: "1.2.3", purchaseDate: "2024-13-01" }] });
     expect(checks[0]).toMatchObject({ valid: true });
-    expect(checks[1].errors.join(" ")).toMatch(/Purchase cost.*Purchase date/);
+    expect(checks[1].errors.join(" ")).toMatch(/Purchase date.*Purchase Cost \(INR ₹\) must be a number greater than ₹0/);
   });
 
   it("requires a user-entered Asset ID everywhere and never generates one", async () => {
@@ -154,11 +154,11 @@ describe("persistent QR registration and lookup", () => {
     await expect(caller.create({ assetId: "IIMS-LAP-0001", name: "Duplicate laptop" })).rejects.toMatchObject({ code: "CONFLICT", message: 'Asset ID "IIMS-LAP-0001" already exists.' });
     expect(state.rows.assets).toHaveLength(1);
 
-    const checks = await caller.bulkValidate({ rows: [{ name: "Missing ID" }, { assetId: "IIMS-LAP-0002", name: "Ok" }] });
+    const checks = await caller.bulkValidate({ rows: [{ name: "Missing ID", purchaseCost: "500" }, { assetId: "IIMS-LAP-0002", name: "Ok", purchaseCost: "500" }] });
     expect(checks.map(row => row.valid)).toEqual([false, true]);
     expect(checks[0].errors.join(" ")).toContain("Asset ID is required.");
 
-    const imported = await caller.importCsv({ fileName: "assets.csv", csv: "Asset Name,Asset ID\nNo ID laptop,\nTagged laptop,IIMS-LAP-0003" });
+    const imported = await caller.importCsv({ fileName: "assets.csv", csv: "Asset Name,Asset ID,Purchase Cost (INR ₹)\nNo ID laptop,,500\nTagged laptop,IIMS-LAP-0003,500" });
     expect(imported).toMatchObject({ successfulRows: 1, failedRows: 1 });
     expect(imported.errors[0]).toMatchObject({ rowNumber: 2, fieldName: "Asset ID", message: "Asset ID is required." });
     expect(state.rows.assets.map(row => row.assetId)).toEqual(["IIMS-LAP-0001", "IIMS-LAP-0003"]);

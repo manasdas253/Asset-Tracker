@@ -5,28 +5,39 @@ import { appRouter } from "./routers";
 import { requireDb } from "./_core/localAuth";
 import type { TrpcContext } from "./_core/context";
 import { assets } from "../drizzle/schema";
-import { BULK_BATCH_SIZE, importInBatches, readBulkSheet, validateInBatches, type BulkCheck } from "../client/src/lib/bulkUpload";
+import { BULK_BATCH_SIZE, importInBatches, missingBulkColumns, readBulkSheet, validateInBatches, type BulkCheck } from "../client/src/lib/bulkUpload";
 
 const context: TrpcContext = { user: { id: 1, employeeId: "ADMIN-B", name: "Bulk Admin", employeeRecordId: null, mustChangePassword: false, role: "admin", email: null }, req: { headers: {} } as TrpcContext["req"], res: {} as TrpcContext["res"] };
-const HEADER = ["Asset name", "Asset ID", "Sub Asset ID", "Purchase date"];
+const COST = "Purchase cost (INR ₹)";
+const HEADER = ["Asset name", "Asset ID", "Sub Asset ID", "Purchase date", COST];
 type Sheet = (string | number)[][];
 
-const csvFile = (rows: Sheet) => new TextEncoder().encode(rows.map(row => row.join(",")).join("\n")).buffer as ArrayBuffer;
-function xlsxFile(rows: Sheet) {
+const csvCell = (value: string | number) => /[",\n]/.test(String(value)) ? `"${String(value).replaceAll('"', '""')}"` : String(value);
+const csvFile = (rows: Sheet) => new TextEncoder().encode(rows.map(row => row.map(csvCell).join(",")).join("\n")).buffer as ArrayBuffer;
+/** Numbers stay numeric Excel cells; `formats` sets a display format per cell, e.g. { "E2": "#,##0" }. */
+function xlsxFile(rows: Sheet, formats: Record<string, string> = {}) {
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  for (const [address, format] of Object.entries(formats)) sheet[address].z = format;
   const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), "Asset Master");
+  XLSX.utils.book_append_sheet(book, sheet, "Asset Master");
   return XLSX.write(book, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
 }
+const fileFor = (format: "xlsx" | "csv", rows: Sheet, formats?: Record<string, string>) => format === "xlsx" ? xlsxFile(rows, formats) : csvFile(rows);
+/** Rows without an explicit cost get a valid ₹500 so non-cost tests stay focused. */
+const withCost = (body: Sheet) => body.map(row => row.length >= 5 ? row : [...row, ...Array(4 - row.length).fill(""), "500"]);
 
-/** Same steps as the Bulk Upload page: read file → validate (preview) → import valid rows. */
-async function upload(format: "xlsx" | "csv", body: Sheet) {
+/** Same steps as the Bulk Upload page: check required columns → read file → validate (preview) → import valid rows. */
+async function upload(format: "xlsx" | "csv", body: Sheet, options: { header?: (string | number)[]; formats?: Record<string, string> } = {}) {
   const caller = appRouter.createCaller(context);
   const fileName = `assets.${format}`;
-  const rows = readBulkSheet(format === "xlsx" ? xlsxFile([HEADER, ...body]) : csvFile([HEADER, ...body]), fileName);
+  const data = fileFor(format, [options.header ?? HEADER, ...(options.header ? body : withCost(body))], options.formats);
+  const missingColumns = missingBulkColumns(data, fileName);
+  if (missingColumns.length) return { missingColumns, checks: [] as BulkCheck[], imported: { successfulRows: 0, failures: [], stoppedEarly: false } };
+  const rows = readBulkSheet(data, fileName);
   const checks: BulkCheck[] = await validateInBatches(rows, (batch, ctx) => caller.asset.bulkValidate({ rows: batch, ...ctx }));
   const validRows = rows.flatMap((row, index) => checks[index].valid ? [{ row: row as typeof row & { name: string; assetId: string }, rowNumber: index + 2 }] : []);
   const imported = await importInBatches(validRows, batch => caller.asset.bulkCreate({ fileName, rows: batch }));
-  return { checks, imported };
+  return { missingColumns, checks, imported };
 }
 
 describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub Asset ID combinations with disposable MySQL", () => {
@@ -111,11 +122,11 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
   it("applies the same rules when saving, even without a preview", async () => {
     const caller = appRouter.createCaller(context);
     const result = await caller.asset.bulkCreate({ fileName: "direct.xlsx", rows: [
-      { rowNumber: 2, row: { assetId: "13000340", subAssetId: "01", name: "Part 1" } },
-      { rowNumber: 3, row: { assetId: "13000340", subAssetId: "02", name: "Part 2" } },
-      { rowNumber: 4, row: { assetId: "13000340", subAssetId: "01", name: "Part 1 again" } },
-      { rowNumber: 5, row: { assetId: "DBMAIN-001", name: "Repeated blank" } },
-      { rowNumber: 6, row: { assetId: "DBMAIN-001", subAssetId: "DB-SUB-1", name: "Repeated pair" } },
+      { rowNumber: 2, row: { assetId: "13000340", subAssetId: "01", name: "Part 1", purchaseCost: "500" } },
+      { rowNumber: 3, row: { assetId: "13000340", subAssetId: "02", name: "Part 2", purchaseCost: "500" } },
+      { rowNumber: 4, row: { assetId: "13000340", subAssetId: "01", name: "Part 1 again", purchaseCost: "500" } },
+      { rowNumber: 5, row: { assetId: "DBMAIN-001", name: "Repeated blank", purchaseCost: "500" } },
+      { rowNumber: 6, row: { assetId: "DBMAIN-001", subAssetId: "DB-SUB-1", name: "Repeated pair", purchaseCost: "500" } },
     ] });
     expect(result.successfulRows).toBe(2);
     expect(result.failures).toEqual([
@@ -127,7 +138,7 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
 
   it("applies the same rules on the CSV import page", async () => {
     const caller = appRouter.createCaller(context);
-    const csv = ["Asset Name,Asset ID,Sub Asset ID", "Part 1,13000340,01", "Part 2,13000340,02", "Chair,CHAIR-001,", "Part 1 again,13000340,01", "Chair again,CHAIR-001,", "Existing blank,DBMAIN-001,", "Existing pair,DBMAIN-001,DB-SUB-1"].join("\n");
+    const csv = ["Asset Name,Asset ID,Sub Asset ID,Purchase Cost (INR ₹)", "Part 1,13000340,01,500", "Part 2,13000340,02,500", "Chair,CHAIR-001,,500", "Part 1 again,13000340,01,500", "Chair again,CHAIR-001,,500", "Existing blank,DBMAIN-001,,500", "Existing pair,DBMAIN-001,DB-SUB-1,500"].join("\n");
     const result = await caller.asset.importCsv({ fileName: "assets.csv", csv });
     expect(result.successfulRows).toBe(3);
     expect(result.errors.map(error => [error.rowNumber, error.message])).toEqual([
@@ -137,5 +148,88 @@ describe.skipIf(!process.env.BULK_TEST_DATABASE_URL)("Bulk upload Asset ID + Sub
       [8, 'Asset ID "DBMAIN-001" with Sub Asset ID "DB-SUB-1" already exists in the database.'],
     ]);
     expect(await pairs()).toEqual(expect.arrayContaining(["13000340/01", "13000340/02", "CHAIR-001/"]));
+  });
+
+  describe("Purchase Cost (INR ₹)", () => {
+    const costOf = async (assetId: string) => (await db.select({ purchaseCost: assets.purchaseCost }).from(assets).where(sql`${assets.assetId} = ${assetId}`))[0]?.purchaseCost;
+    const REQUIRED = "Purchase Cost (INR ₹) is required.";
+    const NOT_POSITIVE = "Purchase Cost (INR ₹) must be greater than ₹0.";
+    const ROUNDS = "Purchase Cost (INR ₹) must be at least ₹0.01; this amount would be saved as ₹0.00.";
+    const INVALID = "Purchase Cost (INR ₹) must be a number greater than ₹0, e.g. 500 or 18,000.";
+
+    for (const format of ["xlsx", "csv"] as const) {
+      describe(format === "xlsx" ? "Excel" : "CSV", () => {
+        it("accepts 0.01, 500 and 18,000 and saves them to the paisa", async () => {
+          const { checks, imported } = await upload(format, [["Item A", "COST-1", "", "", "0.01"], ["Item B", "COST-2", "", "", "500"], ["Item C", "COST-3", "", "", "18,000"], ["Item D", "COST-4", "", "", "₹ 1,20,000.50"]]);
+          expect(checks.map(check => check.valid)).toEqual([true, true, true, true]);
+          expect(imported).toMatchObject({ successfulRows: 4, failures: [] });
+          expect([await costOf("COST-1"), await costOf("COST-2"), await costOf("COST-3"), await costOf("COST-4")]).toEqual(["0.01", "500.00", "18000.00", "120000.50"]);
+        });
+
+        it("rejects blank, zero, negative, invalid and ₹0.00-rounding costs with their row numbers", async () => {
+          const { checks, imported } = await upload(format, [
+            ["Blank", "BADC-1", "", "", ""], // 2
+            ["Zero", "BADC-2", "", "", "0"], // 3
+            ["Zero decimals", "BADC-3", "", "", "0.00"], // 4
+            ["Negative", "BADC-4", "", "", "-500"], // 5
+            ["Text", "BADC-5", "", "", "abc"], // 6
+            ["Two points", "BADC-6", "", "", "1.2.3"], // 7
+            ["Rounds to zero", "BADC-7", "", "", "0.004"], // 8
+            ["Valid", "GOODC-1", "", "", "500"], // 9
+          ]);
+          expect(checks.map(check => [check.rowNumber, check.valid ? "valid" : check.errors.join(" ")])).toEqual([
+            [2, REQUIRED], [3, NOT_POSITIVE], [4, NOT_POSITIVE], [5, NOT_POSITIVE], [6, INVALID], [7, INVALID], [8, ROUNDS], [9, "valid"],
+          ]);
+          expect(imported).toMatchObject({ successfulRows: 1, failures: [] });
+          expect((await pairs()).filter(pair => /^BADC-/.test(pair))).toEqual([]);
+        });
+
+        it("rejects a file without the Purchase Cost column before preview", async () => {
+          const result = await upload(format, [["Chair", "NOCOST-1"]], { header: ["Asset name", "Asset ID"] });
+          expect(result.missingColumns).toEqual([COST]);
+          expect(await pairs()).not.toContain("NOCOST-1/");
+        });
+      });
+    }
+
+    it("reads numeric Excel cost cells, including formatted ones", async () => {
+      const { checks, imported } = await upload("xlsx", [["Item A", "XNUM-1", "", "", 18000], ["Item B", "XNUM-2", "", "", 0.01], ["Item C", "XNUM-3", "", "", 0], ["Item D", "XNUM-4", "", "", -500], ["Item E", "XNUM-5", "", "", 0.004]], { formats: { E2: "#,##0" } });
+      expect(checks.map(check => check.valid ? "valid" : check.errors.join(" "))).toEqual(["valid", "valid", NOT_POSITIVE, NOT_POSITIVE, ROUNDS]);
+      expect(imported).toMatchObject({ successfulRows: 2 });
+      expect([await costOf("XNUM-1"), await costOf("XNUM-2")]).toEqual(["18000.00", "0.01"]);
+    });
+
+    it("rejects bad costs when saving, even without a preview", async () => {
+      const caller = appRouter.createCaller(context);
+      const result = await caller.asset.bulkCreate({ fileName: "direct.xlsx", rows: [
+        { rowNumber: 2, row: { assetId: "SAVE-1", name: "No cost" } },
+        { rowNumber: 3, row: { assetId: "SAVE-2", name: "Zero", purchaseCost: "0" } },
+        { rowNumber: 4, row: { assetId: "SAVE-3", name: "Negative", purchaseCost: -5 } },
+        { rowNumber: 5, row: { assetId: "SAVE-4", name: "Rounds", purchaseCost: "0.004" } },
+        { rowNumber: 6, row: { assetId: "SAVE-5", name: "Ok", purchaseCost: "18,000" } },
+      ] });
+      expect(result.successfulRows).toBe(1);
+      expect(result.failures).toEqual([{ rowNumber: 2, message: REQUIRED }, { rowNumber: 3, message: NOT_POSITIVE }, { rowNumber: 4, message: NOT_POSITIVE }, { rowNumber: 5, message: ROUNDS }]);
+      expect(await costOf("SAVE-5")).toBe("18000.00");
+    });
+
+    it("applies the same rule on the CSV import page, and rejects a CSV without the column", async () => {
+      const caller = appRouter.createCaller(context);
+      const csv = ["Asset Name,Asset ID,Purchase Cost (INR ₹)", "Item A,IMP-1,0.01", "Item B,IMP-2,500", 'Item C,IMP-3,"18,000"', "Item D,IMP-4,", "Item E,IMP-5,0", "Item F,IMP-6,-500", "Item G,IMP-7,abc", "Item H,IMP-8,0.004"].join("\n");
+      const result = await caller.asset.importCsv({ fileName: "assets.csv", csv });
+      expect(result.successfulRows).toBe(3);
+      expect(result.errors.map(error => [error.rowNumber, error.fieldName, error.message])).toEqual([
+        [5, "Purchase Cost (INR ₹)", REQUIRED], [6, "Purchase Cost (INR ₹)", NOT_POSITIVE], [7, "Purchase Cost (INR ₹)", NOT_POSITIVE], [8, "Purchase Cost (INR ₹)", INVALID], [9, "Purchase Cost (INR ₹)", ROUNDS],
+      ]);
+      expect([await costOf("IMP-1"), await costOf("IMP-2"), await costOf("IMP-3")]).toEqual(["0.01", "500.00", "18000.00"]);
+      await expect(caller.asset.importCsv({ fileName: "nocost.csv", csv: "Asset Name,Asset ID\nChair,NOCOL-1" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: "The file must include a Purchase Cost (INR ₹) column." });
+      expect(await pairs()).not.toContain("NOCOL-1/");
+    });
+
+    it("leaves manual registration unchanged: cost stays optional", async () => {
+      const caller = appRouter.createCaller(context);
+      await expect(caller.asset.create({ assetId: "MANUAL-1", name: "No cost" })).resolves.toMatchObject({ assetId: "MANUAL-1" });
+      expect(await costOf("MANUAL-1")).toBeNull();
+    });
   });
 });
