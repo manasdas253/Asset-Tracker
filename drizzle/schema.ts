@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   decimal,
   index,
@@ -135,8 +136,10 @@ export const employees = mysqlTable("employees", {
 
 export const assets = mysqlTable("assets", {
   id: int("id").autoincrement().primaryKey(),
-  assetId: varchar("assetId", { length: 80 }).notNull().unique(),
+  assetId: varchar("assetId", { length: 80 }).notNull(),
   subAssetId: varchar("subAssetId", { length: 80 }),
+  /** Blank for a main asset. Lets the database allow one main record per Asset ID and unique Asset ID + Sub Asset ID pairs. */
+  subAssetKey: varchar("subAssetKey", { length: 80 }).generatedAlwaysAs(sql`coalesce(\`subAssetId\`, '')`, { mode: "stored" }).notNull(),
   name: varchar("name", { length: 220 }).notNull(),
   categoryId: int("categoryId"),
   categoryName: varchar("categoryName", { length: 120 }),
@@ -184,7 +187,8 @@ export const assets = mysqlTable("assets", {
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   retiredAt: timestamp("retiredAt"),
 }, table => ({
-  assetIdIdx: uniqueIndex("assets_asset_id_idx").on(table.assetId),
+  assetIdIdx: index("assets_asset_id_idx").on(table.assetId),
+  assetSubAssetIdx: uniqueIndex("assets_asset_sub_asset_idx").on(table.assetId, table.subAssetKey),
   serialIdx: index("assets_serial_idx").on(table.serialNumber),
   statusIdx: index("assets_status_idx").on(table.status),
   categoryIdx: index("assets_category_idx").on(table.categoryId),
