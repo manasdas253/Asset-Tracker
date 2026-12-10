@@ -61,13 +61,29 @@ export function normalizeSheetDate(value: unknown, date1904 = false): string {
  * - Dates never pass through the browser timezone.
  * - Blank cells stay blank: no category or asset type is invented.
  */
-export function readBulkSheet(data: ArrayBuffer, fileName: string): BulkRow[] {
+function readBook(data: ArrayBuffer, fileName: string) {
   const isCsv = /\.csv$/i.test(fileName);
   // CSV: decode as UTF-8 ourselves (headers like "Purchase cost (INR ₹)" must survive
   // files saved without a byte-order mark) and keep every cell as typed text.
-  const book = isCsv
+  return isCsv
     ? XLSX.read(new TextDecoder("utf-8").decode(data).replace(/^\uFEFF/, ""), { type: "string", raw: true, cellDates: false })
     : XLSX.read(data, { type: "array", cellDates: false });
+}
+
+/** Columns that every bulk upload file must have. Purchase Cost is required for every row. */
+export const BULK_REQUIRED_COLUMNS = ["Purchase cost (INR ₹)"] as const;
+
+/** Required column labels missing from the header row of the file's first sheet. */
+export function missingBulkColumns(data: ArrayBuffer, fileName: string): string[] {
+  const book = readBook(data, fileName);
+  const sheet = book.Sheets[book.SheetNames[0]];
+  const header = sheet ? (XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" })[0] ?? []) : [];
+  const present = new Set(header.map(cell => String(cell ?? "").trim().toLowerCase()));
+  return BULK_REQUIRED_COLUMNS.filter(label => !present.has(label.toLowerCase()));
+}
+
+export function readBulkSheet(data: ArrayBuffer, fileName: string): BulkRow[] {
+  const book = readBook(data, fileName);
   const sheet = book.Sheets[book.SheetNames[0]];
   if (!sheet) return [];
   const date1904 = Boolean(book.Workbook?.WBProps?.date1904);

@@ -1,7 +1,8 @@
 import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
-import { BULK_BATCH_SIZE, excelSerialToIso, findFileDuplicates, importInBatches, normalizeSheetDate, readBulkSheet, validateInBatches, type BulkRow } from "./bulkUpload";
+import { BULK_BATCH_SIZE, excelSerialToIso, findFileDuplicates, importInBatches, missingBulkColumns, normalizeSheetDate, readBulkSheet, validateInBatches, type BulkRow } from "./bulkUpload";
 import { checkAssetHierarchy } from "@shared/assetHierarchy";
+import { BULK_COST_MESSAGES, bulkCostError } from "../../../server/assetValues";
 
 // Reproduce the timezone of the users who hit the off-by-one-day bug.
 process.env.TZ = "Asia/Kolkata";
@@ -156,5 +157,22 @@ describe("Asset ID + Sub Asset ID combinations", () => {
     const contexts: unknown[] = [];
     await validateInBatches(Array.from({ length: BULK_BATCH_SIZE + 1 }, (_, index) => ({ assetId: `R-${index}` })), async (batch, context) => { contexts.push(context); return batch.map(() => ({ rowNumber: 0, valid: true, errors: [] })); });
     expect(contexts).toEqual([{ firstRowNumber: 2 }, { firstRowNumber: BULK_BATCH_SIZE + 2 }]);
+  });
+});
+
+describe("Purchase Cost (INR ₹) in bulk uploads", () => {
+  it("rejects Excel and CSV files without the Purchase Cost column", () => {
+    expect(missingBulkColumns(csvFile("Asset name,Asset ID\nChair,C-1"), "a.csv")).toEqual(["Purchase cost (INR ₹)"]);
+    expect(missingBulkColumns(xlsxFile([["Asset name", "Asset ID"], ["Chair", "C-1"]]), "a.xlsx")).toEqual(["Purchase cost (INR ₹)"]);
+    expect(missingBulkColumns(csvFile("Asset name,Asset ID, purchase COST (inr ₹) \nChair,C-1,500"), "a.csv")).toEqual([]);
+    expect(missingBulkColumns(xlsxFile([["Asset name", "Asset ID", "Purchase cost (INR ₹)"]]), "a.xlsx")).toEqual([]);
+  });
+
+  it("accepts amounts above ₹0 and rejects blank, zero, negative, invalid and ₹0.00-rounding amounts", () => {
+    for (const ok of ["0.01", "500", "18,000", "1,20,000.50", "₹ 500", 0.01, 18000, "0.005"]) expect(bulkCostError(ok)).toBeUndefined();
+    expect([undefined, "", "  "].map(bulkCostError)).toEqual(Array(3).fill(BULK_COST_MESSAGES.required));
+    expect(["0", "0.00", 0, "-500", -5, "₹ -1", "(500)"].map(bulkCostError)).toEqual(Array(7).fill(BULK_COST_MESSAGES.notPositive));
+    expect(["0.004", 0.0049].map(bulkCostError)).toEqual(Array(2).fill(BULK_COST_MESSAGES.roundsToZero));
+    expect(["abc", "1.2.3", "5e3", Number.NaN].map(bulkCostError)).toEqual(Array(4).fill(BULK_COST_MESSAGES.invalid));
   });
 });
