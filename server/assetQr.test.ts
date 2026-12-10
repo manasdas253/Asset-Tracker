@@ -56,9 +56,9 @@ describe("persistent QR registration and lookup", () => {
   it("validates and persists optional Sub Asset IDs in bulk uploads", async () => {
     const caller = assetRouter.createCaller(context());
     const rows = [
-      { assetId: "BULK-1", name: "First laptop", subAssetId: "  PART-A  ", purchaseCost: "500" },
-      { assetId: "BULK-2", name: "Second laptop", purchaseCost: "18,000" },
-      { assetId: "BULK-3", name: "Invalid laptop", subAssetId: "A".repeat(81), purchaseCost: "500" },
+      { assetId: "BULK-1", name: "First laptop", subAssetId: "  PART-A  ", purchaseCost: "500", locationName: "HQ" },
+      { assetId: "BULK-2", name: "Second laptop", purchaseCost: "18,000", locationName: "HQ" },
+      { assetId: "BULK-3", name: "Invalid laptop", subAssetId: "A".repeat(81), purchaseCost: "500", locationName: "HQ" },
     ];
     const checks = await caller.bulkValidate({ rows });
     expect(checks.map(row => row.valid)).toEqual([true, true, false]);
@@ -72,7 +72,7 @@ describe("persistent QR registration and lookup", () => {
   it("imports Sub Asset IDs from CSV and reports overlong values", async () => {
     const result = await assetRouter.createCaller(context()).importCsv({
       fileName: "assets.csv",
-      csv: `Asset Name,Asset ID,Sub Asset ID,Purchase Cost (INR ₹)\nFirst laptop,CSV-1, PART-A ,500\nSecond laptop,CSV-2,,0.01\nInvalid laptop,CSV-3,${"A".repeat(81)},500`,
+      csv: `Asset Name,Asset ID,Sub Asset ID,Purchase Cost (INR ₹),Location\nFirst laptop,CSV-1, PART-A ,500,HQ\nSecond laptop,CSV-2,,0.01,HQ\nInvalid laptop,CSV-3,${"A".repeat(81)},500,HQ`,
     });
     expect(result).toMatchObject({ successfulRows: 2, failedRows: 1 });
     expect(result.errors[0]).toMatchObject({ rowNumber: 4, fieldName: "Sub Asset ID" });
@@ -82,7 +82,7 @@ describe("persistent QR registration and lookup", () => {
 
   it("saves, edits, and clears an optional Sub Asset ID without changing Asset ID", async () => {
     const caller = assetRouter.createCaller(context());
-    const created = await caller.create({ assetId: "TEST-1", name: "Laptop", subAssetId: "  PART-A  ", purchaseCost: "500" });
+    const created = await caller.create({ assetId: "TEST-1", name: "Laptop", subAssetId: "  PART-A  ", purchaseCost: "500", locationName: "HQ" });
     expect((await caller.byId({ id: created.id }))?.asset).toMatchObject({ assetId: "TEST-1", subAssetId: "PART-A" });
     await caller.update({ id: created.id, changes: { name: "Renamed laptop" } });
     expect((await caller.byId({ id: created.id }))?.asset.subAssetId).toBe("PART-A");
@@ -90,19 +90,19 @@ describe("persistent QR registration and lookup", () => {
     expect((await caller.byId({ id: created.id }))?.asset.subAssetId).toBe("PART-B");
     await caller.update({ id: created.id, changes: { subAssetId: "  " } });
     expect((await caller.byId({ id: created.id }))?.asset).toMatchObject({ assetId: "TEST-1", subAssetId: null });
-    await expect(caller.create({ assetId: "TEST-2", name: "Second laptop", purchaseCost: "500" })).resolves.toMatchObject({ assetId: "TEST-2" });
-    await expect(caller.create({ name: "Invalid laptop", subAssetId: "A".repeat(81), purchaseCost: "500" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.create({ assetId: "TEST-2", name: "Second laptop", purchaseCost: "500", locationName: "HQ" })).resolves.toMatchObject({ assetId: "TEST-2" });
+    await expect(caller.create({ name: "Invalid laptop", subAssetId: "A".repeat(81), purchaseCost: "500", locationName: "HQ" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
   it("records the condition after repair when maintenance ends, and bulk update can set condition", async () => {
     const caller = assetRouter.createCaller(context());
-    const fixed = await caller.create({ assetId: "MNT-1", name: "Repaired laptop", condition: "damaged", purchaseCost: "500" });
+    const fixed = await caller.create({ assetId: "MNT-1", name: "Repaired laptop", condition: "damaged", purchaseCost: "500", locationName: "HQ" });
     await caller.setLifecycle({ id: fixed.id, action: "maintenance_start" });
     await caller.setLifecycle({ id: fixed.id, action: "maintenance_end" });
     const row = (id: number) => state.rows.assets.find(item => item.id === id)!;
     expect(row(fixed.id)).toMatchObject({ status: "available", condition: "good" });
 
-    const broken = await caller.create({ assetId: "MNT-2", name: "Still broken", condition: "damaged", purchaseCost: "500" });
+    const broken = await caller.create({ assetId: "MNT-2", name: "Still broken", condition: "damaged", purchaseCost: "500", locationName: "HQ" });
     await caller.setLifecycle({ id: broken.id, action: "maintenance_start" });
     await caller.setLifecycle({ id: broken.id, action: "maintenance_end", condition: "critical" });
     expect(row(broken.id)).toMatchObject({ status: "damaged", condition: "critical" });
@@ -118,7 +118,7 @@ describe("persistent QR registration and lookup", () => {
 
   it("clears emptied fields on edit and rejects unreadable costs or dates instead of dropping them", async () => {
     const caller = assetRouter.createCaller(context());
-    const created = await caller.create({ assetId: "EDIT-1", name: "Laptop", vendor: "Old Vendor", serialNumber: "SER-1", notes: "old note", categoryName: "Computers", purchaseCost: "1,20,000", purchaseDate: "2024-03-15" });
+    const created = await caller.create({ assetId: "EDIT-1", name: "Laptop", vendor: "Old Vendor", serialNumber: "SER-1", notes: "old note", categoryName: "Computers", purchaseCost: "1,20,000", purchaseDate: "2024-03-15", locationName: "HQ" });
     const asset = () => state.rows.assets.find(row => row.id === created.id)!;
     expect(asset()).toMatchObject({ purchaseCost: "120000.00" });
     expect(asset().purchaseDate.toISOString().slice(0, 10)).toBe("2024-03-15");
@@ -139,9 +139,9 @@ describe("persistent QR registration and lookup", () => {
     expect(asset().currency).toBe("INR");
     await expect(caller.update({ id: created.id, changes: { name: "" } })).rejects.toMatchObject({ code: "BAD_REQUEST" });
 
-    await expect(caller.create({ assetId: "EDIT-2", name: "Bad cost", purchaseCost: "abc" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.create({ assetId: "EDIT-2", name: "Bad cost", purchaseCost: "abc", locationName: "HQ" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(state.rows.assets.some(row => row.assetId === "EDIT-2")).toBe(false);
-    const checks = await caller.bulkValidate({ rows: [{ assetId: "EDIT-3", name: "Ok", purchaseCost: "1,20,000" }, { assetId: "EDIT-4", name: "Bad", purchaseCost: "1.2.3", purchaseDate: "2024-13-01" }] });
+    const checks = await caller.bulkValidate({ rows: [{ assetId: "EDIT-3", name: "Ok", purchaseCost: "1,20,000", locationName: "HQ" }, { assetId: "EDIT-4", name: "Bad", purchaseCost: "1.2.3", purchaseDate: "2024-13-01", locationName: "HQ" }] });
     expect(checks[0]).toMatchObject({ valid: true });
     expect(checks[1].errors.join(" ")).toMatch(/Purchase date.*Purchase Cost \(INR ₹\) must be a number greater than ₹0/);
   });
@@ -155,29 +155,43 @@ describe("persistent QR registration and lookup", () => {
       ["0.004", "Purchase Cost (INR ₹) must be at least ₹0.01; this amount would be saved as ₹0.00."],
     ];
     for (const [purchaseCost, message] of cases) {
-      await expect(caller.create({ assetId: "COST-X", name: "Laptop", purchaseCost: purchaseCost as any })).rejects.toMatchObject({ code: "BAD_REQUEST", message });
+      await expect(caller.create({ assetId: "COST-X", name: "Laptop", purchaseCost: purchaseCost as any, locationName: "HQ" })).rejects.toMatchObject({ code: "BAD_REQUEST", message });
     }
     expect(state.rows.assets ?? []).toHaveLength(0);
-    for (const [index, purchaseCost] of ["0.01", "500", "18,000"].entries()) await caller.create({ assetId: `COST-${index}`, name: "Laptop", purchaseCost });
+    for (const [index, purchaseCost] of ["0.01", "500", "18,000"].entries()) await caller.create({ assetId: `COST-${index}`, name: "Laptop", purchaseCost, locationName: "HQ" });
     expect(state.rows.assets.map(row => row.purchaseCost)).toEqual(["0.01", "500.00", "18000.00"]);
     // Editing keeps its old rules: an existing asset's cost can still be cleared.
     await caller.update({ id: state.rows.assets[0].id, changes: { purchaseCost: "" } });
     expect(state.rows.assets[0].purchaseCost).toBeNull();
   });
 
+  it("Register an asset and bulk preview require a Location; editing can still clear it", async () => {
+    const caller = assetRouter.createCaller(context());
+    for (const locationName of [undefined, "", "   "]) {
+      await expect(caller.create({ assetId: "LOC-X", name: "Laptop", purchaseCost: "500", locationName })).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Location is required" });
+    }
+    expect(state.rows.assets ?? []).toHaveLength(0);
+    const checks = await caller.bulkValidate({ rows: [{ assetId: "LOC-1", name: "Blank", purchaseCost: "500", locationName: "  " }, { assetId: "LOC-2", name: "Missing", purchaseCost: "500" }, { assetId: "LOC-3", name: "Filled", purchaseCost: "500", locationName: "Pune" }] });
+    expect(checks.map(check => [check.rowNumber, check.valid, check.errors])).toEqual([[2, false, ["Location is required"]], [3, false, ["Location is required"]], [4, true, []]]);
+    const created = await caller.create({ assetId: "LOC-OK", name: "Laptop", purchaseCost: "500", locationName: " HQ " });
+    expect(state.rows.assets[0].locationName).toBe("HQ");
+    await caller.update({ id: created.id, changes: { locationName: "" } });
+    expect(state.rows.assets[0].locationName).toBeNull();
+  });
+
   it("requires a user-entered Asset ID everywhere and never generates one", async () => {
     const caller = assetRouter.createCaller(context());
-    await expect(caller.create({ name: "No ID laptop", purchaseCost: "500" } as any)).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(caller.create({ assetId: "   ", name: "Blank ID laptop", purchaseCost: "500" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(caller.create({ assetId: "  IIMS-LAP-0001  ", name: "Laptop", purchaseCost: "500" })).resolves.toMatchObject({ assetId: "IIMS-LAP-0001" });
-    await expect(caller.create({ assetId: "IIMS-LAP-0001", name: "Duplicate laptop", purchaseCost: "500" })).rejects.toMatchObject({ code: "CONFLICT", message: 'Asset ID "IIMS-LAP-0001" already exists.' });
+    await expect(caller.create({ name: "No ID laptop", purchaseCost: "500", locationName: "HQ" } as any)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.create({ assetId: "   ", name: "Blank ID laptop", purchaseCost: "500", locationName: "HQ" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.create({ assetId: "  IIMS-LAP-0001  ", name: "Laptop", purchaseCost: "500", locationName: "HQ" })).resolves.toMatchObject({ assetId: "IIMS-LAP-0001" });
+    await expect(caller.create({ assetId: "IIMS-LAP-0001", name: "Duplicate laptop", purchaseCost: "500", locationName: "HQ" })).rejects.toMatchObject({ code: "CONFLICT", message: 'Asset ID "IIMS-LAP-0001" already exists.' });
     expect(state.rows.assets).toHaveLength(1);
 
-    const checks = await caller.bulkValidate({ rows: [{ name: "Missing ID", purchaseCost: "500" }, { assetId: "IIMS-LAP-0002", name: "Ok", purchaseCost: "500" }] });
+    const checks = await caller.bulkValidate({ rows: [{ name: "Missing ID", purchaseCost: "500", locationName: "HQ" }, { assetId: "IIMS-LAP-0002", name: "Ok", purchaseCost: "500", locationName: "HQ" }] });
     expect(checks.map(row => row.valid)).toEqual([false, true]);
     expect(checks[0].errors.join(" ")).toContain("Asset ID is required.");
 
-    const imported = await caller.importCsv({ fileName: "assets.csv", csv: "Asset Name,Asset ID,Purchase Cost (INR ₹)\nNo ID laptop,,500\nTagged laptop,IIMS-LAP-0003,500" });
+    const imported = await caller.importCsv({ fileName: "assets.csv", csv: "Asset Name,Asset ID,Purchase Cost (INR ₹),Location\nNo ID laptop,,500,HQ\nTagged laptop,IIMS-LAP-0003,500,HQ" });
     expect(imported).toMatchObject({ successfulRows: 1, failedRows: 1 });
     expect(imported.errors[0]).toMatchObject({ rowNumber: 2, fieldName: "Asset ID", message: "Asset ID is required." });
     expect(state.rows.assets.map(row => row.assetId)).toEqual(["IIMS-LAP-0001", "IIMS-LAP-0003"]);
@@ -187,8 +201,8 @@ describe("persistent QR registration and lookup", () => {
   it("automatically saves distinct QR identities and encodes the canonical public URL", async () => {
     const encode = vi.spyOn(QRCode, "toDataURL");
     const caller = assetRouter.createCaller(context());
-    const first = await caller.create({ assetId: "TEST-1", name: "First laptop", purchaseCost: "500" });
-    const second = await caller.create({ assetId: "TEST-2", name: "Second laptop", purchaseCost: "500" });
+    const first = await caller.create({ assetId: "TEST-1", name: "First laptop", purchaseCost: "500", locationName: "HQ" });
+    const second = await caller.create({ assetId: "TEST-2", name: "Second laptop", purchaseCost: "500", locationName: "HQ" });
     expect(first.qr.token).not.toBe(second.qr.token);
     expect(first.qr.publicUrl).toBe(`https://assets.example.com/asset/${first.qr.token}`);
     expect(first.qr.qrDataUrl).toMatch(/^data:image\/png;base64,/);
@@ -206,11 +220,11 @@ describe("persistent QR registration and lookup", () => {
     expect(scanned?.asset).toMatchObject({ name: "Updated laptop", locationName: "Branch office", model: "5450", serialNumber: "SN-1" });
     expect(scanned?.qr).toMatchObject(created.qr);
     expect(state.rows.qr_codes).toHaveLength(1);
-    await expect(assetRouter.createCaller(context(false)).create({ name: "Unauthorized asset", purchaseCost: "500" })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(assetRouter.createCaller(context(false)).create({ name: "Unauthorized asset", purchaseCost: "500", locationName: "HQ" })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   });
 
   it("returns no details for unknown and inactive tokens", async () => {
-    const created = await assetRouter.createCaller(context()).create({ assetId: "TEST-1", name: "Laptop", purchaseCost: "500" });
+    const created = await assetRouter.createCaller(context()).create({ assetId: "TEST-1", name: "Laptop", purchaseCost: "500", locationName: "HQ" });
     const caller = assetRouter.createCaller(context());
     await expect(caller.publicByToken({ token: "QR-DOES-NOT-EXIST" })).resolves.toBeUndefined();
     state.rows.qr_codes[0].isActive = 0;
@@ -219,7 +233,7 @@ describe("persistent QR registration and lookup", () => {
 
   it("rolls back registration when QR persistence fails", async () => {
     state.failQr = true;
-    await expect(assetRouter.createCaller(context()).create({ assetId: "TEST-1", name: "Laptop", purchaseCost: "500" })).rejects.toThrow("Could not save");
+    await expect(assetRouter.createCaller(context()).create({ assetId: "TEST-1", name: "Laptop", purchaseCost: "500", locationName: "HQ" })).rejects.toThrow("Could not save");
     expect(state.rows.assets ?? []).toHaveLength(0);
     expect(state.rows.qr_codes ?? []).toHaveLength(0);
   });

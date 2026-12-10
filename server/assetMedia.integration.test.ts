@@ -40,17 +40,17 @@ describe.skipIf(!process.env.MEDIA_TEST_DATABASE_URL)("Photos & Documents with d
   }
 
   it("registers with and without a photo; only a provided photo becomes the reference", async () => {
-    const plain = await admin.asset.create({ assetId: "MEDIA-NO-PHOTO", name: "No photo asset", purchaseCost: "500" });
+    const plain = await admin.asset.create({ assetId: "MEDIA-NO-PHOTO", name: "No photo asset", purchaseCost: "500", locationName: "HQ" });
     expect(plain.photoSaved).toBeNull();
     expect(await admin.asset.media.list({ assetId: plain.id })).toMatchObject({ reference: null, photos: [], documents: [] });
 
-    const withPhoto = await admin.asset.create({ assetId: "MEDIA-PHOTO", name: "Photo asset", referencePhoto: photo("front.jpg"), purchaseCost: "500" });
+    const withPhoto = await admin.asset.create({ assetId: "MEDIA-PHOTO", name: "Photo asset", referencePhoto: photo("front.jpg"), purchaseCost: "500", locationName: "HQ" });
     expect(withPhoto.photoSaved).toBe(true);
     const media = await admin.asset.media.list({ assetId: withPhoto.id });
     expect(media.reference).toMatchObject({ name: "front.jpg", dataUrl: png, source: "registration", setBy: "Review Admin" });
     expect(media.photos.map(item => item.id)).toEqual([media.reference!.documentId]);
 
-    await expect(admin.asset.create({ assetId: "MEDIA-BAD", name: "Bad photo", referencePhoto: { name: "x.jpg", dataUrl: "data:image/jpeg;base64,AAAA" }, purchaseCost: "500" })).rejects.toThrow("Invalid photo content");
+    await expect(admin.asset.create({ assetId: "MEDIA-BAD", name: "Bad photo", purchaseCost: "500", locationName: "HQ", referencePhoto: { name: "x.jpg", dataUrl: "data:image/jpeg;base64,AAAA" } })).rejects.toThrow("Invalid photo content");
     expect(await db.select().from(assets).where(eq(assets.assetId, "MEDIA-BAD"))).toHaveLength(0);
   });
 
@@ -79,14 +79,14 @@ describe.skipIf(!process.env.MEDIA_TEST_DATABASE_URL)("Photos & Documents with d
   });
 
   it("rejects files whose type or content is wrong", async () => {
-    const { id } = await admin.asset.create({ assetId: "MEDIA-FILES", name: "File checks", purchaseCost: "500" });
+    const { id } = await admin.asset.create({ assetId: "MEDIA-FILES", name: "File checks", purchaseCost: "500", locationName: "HQ" });
     await expect(admin.asset.media.uploadDocument({ assetId: id, fileName: "fake.pdf", category: "other", dataBase64: Buffer.from("not a pdf").toString("base64") })).rejects.toThrow("does not match its type");
     await expect(admin.asset.media.uploadDocument({ assetId: id, fileName: "tool.exe", category: "other", dataBase64: Buffer.from("MZ....").toString("base64") })).rejects.toThrow("Upload a PDF");
     expect((await admin.asset.media.list({ assetId: id })).documents).toEqual([]);
   });
 
   it("limits viewing to granted employees and changes to admins", async () => {
-    const { id } = await admin.asset.create({ assetId: "MEDIA-PERM", name: "Permission asset", referencePhoto: photo("p.jpg"), purchaseCost: "500" });
+    const { id } = await admin.asset.create({ assetId: "MEDIA-PERM", name: "Permission asset", referencePhoto: photo("p.jpg"), purchaseCost: "500", locationName: "HQ" });
     const { id: documentId } = await admin.asset.media.uploadDocument({ assetId: id, fileName: "warranty.pdf", category: "warranty", dataBase64: pdfBytes.subarray(0, 2000).toString("base64") });
     await expect(employee.asset.media.list({ assetId: id })).rejects.toThrow();
     await expect(employee.asset.media.document({ assetId: id, documentId })).rejects.toThrow();
@@ -163,7 +163,7 @@ describe.skipIf(!process.env.MEDIA_TEST_DATABASE_URL)("Photos & Documents with d
   });
 
   it("keeps bulk import and editing working", async () => {
-    const result = await admin.asset.bulkCreate({ fileName: "assets.csv", rows: [{ rowNumber: 2, row: { assetId: "BULK-M-1", name: "Bulk asset", purchaseCost: "500" } }] });
+    const result = await admin.asset.bulkCreate({ fileName: "assets.csv", rows: [{ rowNumber: 2, row: { assetId: "BULK-M-1", name: "Bulk asset", purchaseCost: "500", locationName: "HQ" } }] });
     expect(result).toMatchObject({ successfulRows: 1, failedRows: 0 });
     const [row] = await db.select().from(assets).where(eq(assets.assetId, "BULK-M-1"));
     expect((await admin.asset.media.list({ assetId: row.id })).reference).toBeNull();
