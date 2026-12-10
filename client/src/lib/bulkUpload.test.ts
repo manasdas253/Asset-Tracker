@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { BULK_BATCH_SIZE, excelSerialToIso, findFileDuplicates, importInBatches, missingBulkColumns, normalizeSheetDate, readBulkSheet, validateInBatches, type BulkRow } from "./bulkUpload";
 import { checkAssetHierarchy } from "@shared/assetHierarchy";
 import { BULK_COST_MESSAGES, bulkCostError } from "../../../server/assetValues";
+import { locationError } from "@shared/assetLocation";
 
 // Reproduce the timezone of the users who hit the off-by-one-day bug.
 process.env.TZ = "Asia/Kolkata";
@@ -162,10 +163,10 @@ describe("Asset ID + Sub Asset ID combinations", () => {
 
 describe("Purchase Cost (INR ₹) in bulk uploads", () => {
   it("rejects Excel and CSV files without the Purchase Cost column", () => {
-    expect(missingBulkColumns(csvFile("Asset name,Asset ID\nChair,C-1"), "a.csv")).toEqual(["Purchase cost (INR ₹)"]);
-    expect(missingBulkColumns(xlsxFile([["Asset name", "Asset ID"], ["Chair", "C-1"]]), "a.xlsx")).toEqual(["Purchase cost (INR ₹)"]);
-    expect(missingBulkColumns(csvFile("Asset name,Asset ID, purchase COST (inr ₹) \nChair,C-1,500"), "a.csv")).toEqual([]);
-    expect(missingBulkColumns(xlsxFile([["Asset name", "Asset ID", "Purchase cost (INR ₹)"]]), "a.xlsx")).toEqual([]);
+    expect(missingBulkColumns(csvFile("Asset name,Asset ID,Location\nChair,C-1,HQ"), "a.csv")).toEqual(["Purchase cost (INR ₹)"]);
+    expect(missingBulkColumns(xlsxFile([["Asset name", "Asset ID", "Location"], ["Chair", "C-1", "HQ"]]), "a.xlsx")).toEqual(["Purchase cost (INR ₹)"]);
+    expect(missingBulkColumns(csvFile("Asset name,Asset ID, purchase COST (inr ₹) ,Location\nChair,C-1,500,HQ"), "a.csv")).toEqual([]);
+    expect(missingBulkColumns(xlsxFile([["Asset name", "Asset ID", "Purchase cost (INR ₹)", "Location"]]), "a.xlsx")).toEqual([]);
   });
 
   it("accepts amounts above ₹0 and rejects blank, zero, negative, invalid and ₹0.00-rounding amounts", () => {
@@ -174,5 +175,19 @@ describe("Purchase Cost (INR ₹) in bulk uploads", () => {
     expect(["0", "0.00", 0, "-500", -5, "₹ -1", "(500)"].map(bulkCostError)).toEqual(Array(7).fill(BULK_COST_MESSAGES.notPositive));
     expect(["0.004", 0.0049].map(bulkCostError)).toEqual(Array(2).fill(BULK_COST_MESSAGES.roundsToZero));
     expect(["abc", "1.2.3", "5e3", Number.NaN].map(bulkCostError)).toEqual(Array(4).fill(BULK_COST_MESSAGES.invalid));
+  });
+});
+
+describe("Location in bulk uploads", () => {
+  it("rejects Excel and CSV files without the Location column", () => {
+    expect(missingBulkColumns(csvFile("Asset name,Asset ID,Purchase cost (INR ₹)\nChair,C-1,500"), "a.csv")).toEqual(["Location"]);
+    expect(missingBulkColumns(xlsxFile([["Asset name", "Asset ID", "Purchase cost (INR ₹)"], ["Chair", "C-1", 500]]), "a.xlsx")).toEqual(["Location"]);
+    expect(missingBulkColumns(csvFile("Asset name,Asset ID\nChair,C-1"), "a.csv")).toEqual(["Purchase cost (INR ₹)", "Location"]);
+    expect(missingBulkColumns(csvFile("Asset name,Asset ID,Purchase cost (INR ₹), LOCATION \nChair,C-1,500,HQ"), "a.csv")).toEqual([]);
+  });
+
+  it("treats blank and whitespace-only Locations as missing", () => {
+    expect([undefined, null, "", "   ", "\t"].map(locationError)).toEqual(Array(5).fill("Location is required"));
+    expect(["HQ", " Pune Office "].map(locationError)).toEqual([undefined, undefined]);
   });
 });
